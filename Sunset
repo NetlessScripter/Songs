@@ -15,6 +15,10 @@
 --   _G.SunsetQuality.GetSettings()                  -- fully resolved settings (a copy)
 --   _G.SunsetQuality.Presets.Medium.Effects.Bloom.Size = 8; _G.SunsetQuality.Reapply()
 --   _G.SunsetQuality.Changed:Connect(function(stateName) end)
+--   _G.SunsetQuality.SetLook("Cosmos")              -- switch look: "Default", "OG Lighting" or "Cosmos"
+--   _G.SunsetQuality.GetLook()                      -- current look name
+--   _G.SunsetQuality.Looks()                        -- list of look names
+--   (quality states only drive the Default look; the other looks have their own fixed values)
 --
 -- To pick the starting state, run  _G.SunsetQualityState = "Medium"  BEFORE
 -- this script. Set() clears overrides unless you pass true as 2nd argument.
@@ -266,6 +270,7 @@ _G.SunsetQuality = Quality
 --==============================================================================
 local Effects = {}
 local skyInstance
+local currentLook = "Default"
 
 if GFX then
 local colorCorrection = Instance.new("ColorCorrectionEffect")
@@ -344,10 +349,12 @@ Quality.Register("Sky", function()
 end)
 
 Quality.Register("Lighting", function(s)
+	if currentLook ~= "Default" then return end
 	SetProps(l, s.Lighting)
 end)
 
 Quality.Register("Effects", function(s)
+	if currentLook ~= "Default" then return end
 	for name, props in pairs(s.Effects) do
 		if Effects[name] then
 			SetProps(Effects[name], props)
@@ -501,6 +508,7 @@ do
 
 		-- Make sure the clock sits exactly at night (24 wraps to 0) so the tween to 16 below runs forward
 		l.ClockTime = NIGHT_CLOCKTIME % 24
+		currentLook = "Cosmos"
 
 		-- 2) New skybox: a fresh Sky instance is created and every old Sky is destroyed.
 		-- skyInstance is pointed at the new one so the "Sky" applier above keeps it attached.
@@ -601,6 +609,314 @@ do
 			hook(p)
 		end
 		table.insert(conns, Players.PlayerAdded:Connect(hook))
+	end
+
+	----------------------------------------------------------------------------
+	-- LOOKS: "Default" (captured from the setup above), "OG Lighting" (GokuLighting.lua)
+	-- and "Cosmos" (the night switch's look). Switch with _G.SunsetQuality.SetLook(name).
+	-- Same sequence as the night switch (clock to night, sky swap, settle),
+	-- but the clock tween is 0.95s.
+	----------------------------------------------------------------------------
+	local LOOK_TIME_TWEEN = 0.95
+
+	local GOKU_LIGHTING_GOALS = {
+		Ambient = Color3.fromRGB(50, 50, 50),
+		Brightness = 2.5,
+		ClockTime = 16,
+		ColorShift_Bottom = Color3.fromRGB(25, 25, 25),
+		ColorShift_Top = Color3.fromRGB(50, 50, 50),
+		EnvironmentDiffuseScale = 0.25,
+		EnvironmentSpecularScale = 0.25,
+		ExposureCompensation = 0.6,
+		GeographicLatitude = 45,
+		OutdoorAmbient = Color3.fromRGB(60, 60, 60),
+		ShadowSoftness = 0,
+	}
+
+	local GOKU_ATMOSPHERE_GOALS = {
+		Color = Color3.fromRGB(210, 190, 180),
+		Decay = Color3.fromRGB(70, 60, 55),
+		Density = 0.25,
+		Glare = 0.25,
+		Haze = 1.4,
+		Offset = 0.65,
+	}
+
+	local GOKU_SKY_PROPS = {
+		SkyboxBk = "http://www.roblox.com/asset/?id=151165214",
+		SkyboxDn = "http://www.roblox.com/asset/?id=151165197",
+		SkyboxFt = "http://www.roblox.com/asset/?id=151165224",
+		SkyboxLf = "http://www.roblox.com/asset/?id=151165191",
+		SkyboxRt = "http://www.roblox.com/asset/?id=151165206",
+		SkyboxUp = "http://www.roblox.com/asset/?id=151165227",
+		SunAngularSize = 12,
+	}
+
+	local GOKU_EFFECTS = {
+		{"BloomEffect", {Intensity = 0.3, Size = 10, Threshold = 0.85}},
+		{"BlurEffect", {Size = 3}},
+		{"ColorCorrectionEffect", {
+			Brightness = 0.15,
+			Contrast = 0.4,
+			Saturation = -0.1,
+			TintColor = Color3.fromRGB(245, 225, 200),
+		}},
+		{"SunRaysEffect", {Intensity = 0.1, Spread = 0.85}},
+	}
+
+	task.spawn(function()
+		pcall(function()
+			ContentProvider:PreloadAsync({
+				GOKU_SKY_PROPS.SkyboxBk, GOKU_SKY_PROPS.SkyboxDn, GOKU_SKY_PROPS.SkyboxFt,
+				GOKU_SKY_PROPS.SkyboxLf, GOKU_SKY_PROPS.SkyboxRt, GOKU_SKY_PROPS.SkyboxUp,
+			})
+		end)
+	end)
+
+	-- Quality-state props (shadows, diffuse scale, atmosphere density/haze/glare/offset)
+	-- are left out of the Sunset snapshot on purpose: Quality.Apply() restores them.
+	local LIGHTING_SNAPSHOT = {
+		"Ambient", "Brightness", "ClockTime", "ColorShift_Bottom", "ColorShift_Top",
+		"EnvironmentSpecularScale", "ExposureCompensation", "FogColor", "FogEnd",
+		"FogStart", "GeographicLatitude", "OutdoorAmbient",
+	}
+	local ATMOSPHERE_SNAPSHOT = {"Color", "Decay"}
+	local TERRAIN_SNAPSHOT = {"WaterColor", "WaterReflectance", "WaterTransparency", "WaterWaveSize", "WaterWaveSpeed"}
+
+	local EFFECT_KEYS = { -- class -> name used by the quality presets
+		ColorCorrectionEffect = "ColorCorrection",
+		SunRaysEffect = "SunRays",
+		DepthOfFieldEffect = "DepthOfField",
+		BloomEffect = "Bloom",
+	}
+
+	local function snapshot(instance, names)
+		local out = {}
+		for _, name in ipairs(names) do
+			out[name] = instance[name]
+		end
+		return out
+	end
+
+	local looks = {}
+
+	local activeEffects = {} -- the effect instances the current look owns (other scripts' effects are left alone)
+
+	do -- Default: whatever the script set up above, captured before anything changes it
+		local effects = {}
+		for _, key in ipairs({"ColorCorrection", "SunRays", "DepthOfField", "Bloom"}) do
+			local effect = Effects[key]
+			if effect then
+				table.insert(effects, effect:Clone())
+				table.insert(activeEffects, effect)
+			end
+		end
+		local sky = l:FindFirstChildOfClass("Sky")
+		local atmosphere = l:FindFirstChildOfClass("Atmosphere")
+		local terrainClouds = Terrain:FindFirstChildOfClass("Clouds")
+		local lighting = snapshot(l, LIGHTING_SNAPSHOT)
+		lighting.ClockTime = lighting.ClockTime % 24 -- so the tween back runs forward
+		looks.Default = {
+			Lighting = lighting,
+			Atmosphere = atmosphere and snapshot(atmosphere, ATMOSPHERE_SNAPSHOT),
+			Sky = sky and sky:Clone(),
+			Effects = effects,
+			Terrain = snapshot(Terrain, TERRAIN_SNAPSHOT),
+			TerrainClouds = terrainClouds and terrainClouds:Clone(),
+		}
+	end
+
+	do -- OG Lighting
+		local sky = Instance.new("Sky")
+		SetProps(sky, GOKU_SKY_PROPS)
+		local effects = {}
+		for _, def in ipairs(GOKU_EFFECTS) do
+			local effect = Instance.new(def[1])
+			SetProps(effect, def[2])
+			table.insert(effects, effect)
+		end
+		looks["OG Lighting"] = {
+			Lighting = GOKU_LIGHTING_GOALS,
+			Atmosphere = GOKU_ATMOSPHERE_GOALS,
+			Sky = sky,
+			Effects = effects,
+			Terrain = looks.Default.Terrain,
+			TerrainClouds = looks.Default.TerrainClouds,
+			Vignette = true,
+		}
+	end
+
+	do -- Cosmos: the night switch's look (no post-processing)
+		local sky = Instance.new("Sky")
+		SetProps(sky, SKY_PROPS)
+		local terrainClouds = Instance.new("Clouds")
+		SetProps(terrainClouds, CLOUD_PROPS)
+		looks.Cosmos = {
+			Lighting = LIGHTING_GOALS,
+			Atmosphere = ATMOSPHERE_GOALS,
+			Sky = sky,
+			Effects = {},
+			Terrain = TERRAIN_GOALS,
+			TerrainClouds = terrainClouds,
+		}
+	end
+
+	local function runLook(name)
+		local look = looks[name]
+
+		-- 1) Time of day goes to night (always forward)
+		local now = l.ClockTime % 24
+		local target = NIGHT_CLOCKTIME
+		if target <= now then
+			target += 24
+		end
+		local timeTween = tween(l, LOOK_TIME_TWEEN, {ClockTime = target})
+		if timeTween then
+			timeTween.Completed:Wait()
+		else
+			task.wait(LOOK_TIME_TWEEN)
+		end
+		l.ClockTime = NIGHT_CLOCKTIME % 24
+		currentLook = name
+
+		-- 2) New sky
+		if look.Sky then
+			local newSky = look.Sky:Clone()
+			newSky.Parent = l
+			for _, child in ipairs(l:GetChildren()) do
+				if child:IsA("Sky") and child ~= newSky then
+					child:Destroy()
+				end
+			end
+			skyInstance = newSky
+		end
+
+		pcall(function() l.GlobalShadows = true end)
+
+		-- 3) New Atmosphere, starting from the old values, then tweened
+		if look.Atmosphere then
+			local atmosphere = Instance.new("Atmosphere")
+			atmosphere.Name = "Atmosphere"
+			local oldAtmosphere = Effects.Atmosphere
+			if oldAtmosphere and oldAtmosphere.Parent then
+				for prop in pairs(look.Atmosphere) do
+					pcall(function() atmosphere[prop] = oldAtmosphere[prop] end)
+				end
+			end
+			atmosphere.Parent = l
+			for _, child in ipairs(l:GetChildren()) do
+				if child:IsA("Atmosphere") and child ~= atmosphere then
+					child:Destroy()
+				end
+			end
+			Effects.Atmosphere = atmosphere
+			tween(atmosphere, PROP_TWEEN, look.Atmosphere)
+		end
+
+		-- 4) Old post-processing out, this look's in (the presets follow the new ones)
+		for _, effect in ipairs(activeEffects) do
+			effect:Destroy()
+		end
+		table.clear(activeEffects)
+		for _, template in ipairs(look.Effects) do
+			local effect = template:Clone()
+			effect.Parent = l
+			table.insert(activeEffects, effect)
+			local key = EFFECT_KEYS[effect.ClassName]
+			if key then
+				Effects[key] = effect
+			end
+		end
+
+		tween(l, PROP_TWEEN, look.Lighting)
+
+		-- Terrain water + terrain clouds
+		if look.Terrain then
+			tween(Terrain, PROP_TWEEN, look.Terrain)
+		end
+		local oldTerrainClouds = Terrain:FindFirstChildOfClass("Clouds")
+		if oldTerrainClouds then
+			oldTerrainClouds:Destroy()
+		end
+		if look.TerrainClouds then
+			look.TerrainClouds:Clone().Parent = Terrain
+		end
+
+		-- 5) Vignette
+		local player = Players.LocalPlayer
+		local playerGui = player and player:WaitForChild("PlayerGui", 5)
+		if playerGui then
+			local existing = playerGui:FindFirstChild("GokuClassicVignette")
+			if existing then
+				existing:Destroy()
+			end
+			if look.Vignette then
+				local gui = Instance.new("ScreenGui")
+				gui.Name = "GokuClassicVignette"
+				gui.IgnoreGuiInset = true
+				gui.ResetOnSpawn = false
+				gui.Parent = playerGui
+
+				local vignette = Instance.new("ImageLabel")
+				SetProps(vignette, {
+					AnchorPoint = Vector2.new(0.5, 1),
+					Position = UDim2.new(0.5, 0, 1, 0),
+					Size = UDim2.new(1, 0, 1.05, 0),
+					BackgroundTransparency = 1,
+					Image = "rbxassetid://4576475446",
+					ImageTransparency = 1,
+					ZIndex = 10,
+				})
+				vignette.Parent = gui
+				tween(vignette, PROP_TWEEN, {ImageTransparency = 0.4})
+			end
+		end
+
+		-- 6) Once the tweens land, let the quality state re-apply (Default) or clear the clouds (the others)
+		task.wait(PROP_TWEEN)
+		Quality.Apply()
+	end
+
+	local lookRunning = false
+
+	function Quality.SetLook(name)
+		local key
+		if type(name) == "string" then
+			for k in pairs(looks) do
+				if k:lower() == name:lower() then
+					key = k
+				end
+			end
+		end
+		if not key then
+			warn(("[SunsetLook] unknown look '%s'"):format(tostring(name)))
+			return false
+		end
+		if lookRunning or key == currentLook then
+			return false
+		end
+		lookRunning = true
+		task.spawn(function()
+			local ok, err = pcall(runLook, key)
+			lookRunning = false
+			if not ok then
+				warn("[SunsetLook] " .. tostring(err))
+			end
+		end)
+		return true
+	end
+
+	function Quality.GetLook()
+		return currentLook
+	end
+
+	function Quality.Looks()
+		local names = {}
+		for key in pairs(looks) do
+			table.insert(names, key)
+		end
+		table.sort(names)
+		return names
 	end
 end
 
@@ -1602,7 +1918,7 @@ Quality.Register("Clouds", function(s)
 	Clouds.RenderFidelity = c.RenderFidelity
 
 	Clouds:Clear()
-	if c.Enabled == false then
+	if c.Enabled == false or currentLook ~= "Default" then
 		return
 	end
 
