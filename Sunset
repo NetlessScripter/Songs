@@ -933,11 +933,12 @@ local RunService = game:GetService("RunService")
 local Players = game:GetService("Players")
 
 local flareCounter = 0
+local ReferenceStack = 3
 
 local LensFlareConfig = {
 	FlareDepth = 13,
 	RaycastSamples = 4,
-	ParticleLifetime = 3600,
+	ParticleLifetime = 0.15,
 	EmitterFraction = 1, -- controlled by SunsetQuality
 	ObstructionInterval = 1, -- controlled by SunsetQuality
 }
@@ -1221,8 +1222,7 @@ function LensFlare.new(camera, flareStyle, part)
 	flareCounter += 1
 	self.BindName = "LensFlareUpdate_" .. flareCounter
 	self.SmoothedObstruction = nil
-	self.Hidden = true
-	self.ParticleAge = 0
+	self.SmoothedDelta = 1 / 60
 
 	self.Rig = Instance.new("Folder")
 	self.Rig.Name = "LensFlareRig"
@@ -1251,9 +1251,7 @@ function LensFlare.new(camera, flareStyle, part)
 			local attachment = Instance.new("Attachment")
 			attachment.Name = clonedEmitter.Name
 			attachment.Parent = anchor
-			clonedEmitter.Transparency = NumberSequence.new(1)
 			clonedEmitter.Parent = attachment
-			clonedEmitter:Emit(1)
 
 			table.insert(self.EmitterData, {
 				Emitter = clonedEmitter,
@@ -1271,8 +1269,6 @@ function LensFlare.new(camera, flareStyle, part)
 	RunService:BindToRenderStep(self.BindName, Enum.RenderPriority.Camera.Value + 2, function(deltaTime)
 		if self.Enabled then
 			self:Update(deltaTime)
-		else
-			self:Hide()
 		end
 	end)
 	self.Bound = true
@@ -1280,18 +1276,9 @@ function LensFlare.new(camera, flareStyle, part)
 	return self
 end
 
-function LensFlare:Hide()
-	if self.Hidden then
-		return
-	end
-	self.Hidden = true
-	for _, data in ipairs(self.EmitterData) do
-		data.Emitter.Transparency = NumberSequence.new(1)
-	end
-end
-
 function LensFlare:Update(deltaTime)
 	deltaTime = deltaTime or 1 / 60
+	self.SmoothedDelta += (math.clamp(deltaTime, 0.002, 0.1) - self.SmoothedDelta) * 0.1
 	local part = self.Part
 	if not part or not part.Parent then
 		self:Destroy()
@@ -1346,18 +1333,7 @@ function LensFlare:Update(deltaTime)
 	self.Alpha = behindCamera and 0 or (baseAlpha * obstructionAlpha * strengthAttribute)
 
 	if self.Alpha <= 0.001 then
-		self:Hide()
 		return
-	end
-	self.Hidden = false
-
-	self.ParticleAge += deltaTime
-	if self.ParticleAge >= LensFlareConfig.ParticleLifetime * 0.5 then
-		self.ParticleAge = 0
-		for _, data in ipairs(self.EmitterData) do
-			data.Emitter:Clear()
-			data.Emitter:Emit(1)
-		end
 	end
 
 	local screenCenter = Vector2.new(viewportSize.X, viewportSize.Y) * 0.5
@@ -1366,11 +1342,12 @@ function LensFlare:Update(deltaTime)
 	local fadeTime = 1 - angleAlpha
 
 	local emitterLimit = math.max(1, math.ceil(#self.EmitterData * math.clamp(LensFlareConfig.EmitterFraction or 1, 0, 1)))
+	local stackCount = math.max(1, LensFlareConfig.ParticleLifetime / self.SmoothedDelta)
+	local stackNormalizer = ReferenceStack / stackCount
 
 	for index, data in ipairs(self.EmitterData) do
 		if index > emitterLimit then
-			data.Emitter.Transparency = NumberSequence.new(1)
-			continue
+			break
 		end
 		local emitter = data.Emitter
 		local position = GetPositionAttribute(emitter:GetAttribute("Position"), data.Position)
@@ -1388,8 +1365,8 @@ function LensFlare:Update(deltaTime)
 
 		if rotatesValue then
 			emitter.Rotation = NumberRange.new(-math.deg(math.atan2(emitterOffset.Y, emitterOffset.X)))
-			emitter:Clear()
-			emitter:Emit(1)
+		else
+			emitter.Rotation = NumberRange.new(0)
 		end
 
 		local sizeValue = EvaluateFadeValue(emitter:GetAttribute("SizeFade"), fadeTime)
@@ -1403,7 +1380,8 @@ function LensFlare:Update(deltaTime)
 		end
 
 		local transparencyValue = EvaluateFadeValue(emitter:GetAttribute("TransparencyFade"), fadeTime) or 0
-		local finalTransparency = 1 - ((1 - transparencyValue) * self.Alpha)
+		local particleOpacity = math.clamp((1 - transparencyValue) * self.Alpha * stackNormalizer, 0, 1)
+		local finalTransparency = 1 - particleOpacity
 		emitter.Transparency = NumberSequence.new(math.clamp(finalTransparency, 0, 1))
 
 		if colorBlend > 0 then
@@ -1411,6 +1389,8 @@ function LensFlare:Update(deltaTime)
 		else
 			emitter.Color = data.BaseColor
 		end
+
+		emitter:Emit(1)
 	end
 end
 
