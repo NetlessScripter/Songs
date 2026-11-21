@@ -930,13 +930,14 @@ if not GFX then return end
 local CollectionService = game:GetService("CollectionService")
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
 
 local flareCounter = 0
 
 local LensFlareConfig = {
 	FlareDepth = 13,
 	RaycastSamples = 4,
-	ParticleLifetime = 0.2,
+	ParticleLifetime = 3600,
 	EmitterFraction = 1, -- controlled by SunsetQuality
 	ObstructionInterval = 1, -- controlled by SunsetQuality
 }
@@ -1142,30 +1143,56 @@ local function GetPositionAttribute(value, fallback)
 	return fallback
 end
 
-local function CalculateObstruction(camera, part)
-	local sampleCount = math.max(1, LensFlareConfig.RaycastSamples)
+local ObstructionOffsets = {
+	Vector3.new(0, 0, 0),
+	Vector3.new(1, 1, 0),
+	Vector3.new(-1, -1, 0),
+	Vector3.new(-1, 1, 0),
+	Vector3.new(1, -1, 0),
+	Vector3.new(0, 0, 1),
+	Vector3.new(0, 0, -1),
+	Vector3.new(1, 0, 1),
+}
+
+local function HasClearLine(origin, target, part)
 	local raycastParams = RaycastParams.new()
 	raycastParams.FilterType = Enum.RaycastFilterType.Exclude
-	raycastParams.FilterDescendantsInstances = {part}
 	raycastParams.IgnoreWater = true
 
+	local ignored = {part}
+	local localCharacter = Players.LocalPlayer and Players.LocalPlayer.Character
+	if localCharacter then
+		table.insert(ignored, localCharacter)
+	end
+	raycastParams.FilterDescendantsInstances = ignored
+
+	for _ = 1, 4 do
+		local result = workspace:Raycast(origin, target - origin, raycastParams)
+		if not result then
+			return true
+		end
+		local hit = result.Instance
+		if hit:IsA("BasePart") and (hit.Transparency >= 0.9 or not hit.CanCollide) then
+			table.insert(ignored, hit)
+			raycastParams.FilterDescendantsInstances = ignored
+		else
+			return false
+		end
+	end
+
+	return false
+end
+
+local function CalculateObstruction(camera, part)
+	local sampleCount = math.clamp(LensFlareConfig.RaycastSamples, 1, #ObstructionOffsets)
 	local origin = camera.CFrame.Position
 	local basePosition = part.Position
 	local spread = part.Size * 0.5
 
 	local visibleCount = 0
 	for sampleIndex = 1, sampleCount do
-		local offset = Vector3.new(0, 0, 0)
-		if sampleIndex > 1 then
-			offset = Vector3.new(
-				(math.random() - 0.5) * spread.X,
-				(math.random() - 0.5) * spread.Y,
-				(math.random() - 0.5) * spread.Z
-			)
-		end
-		local targetPosition = basePosition + offset
-		local result = workspace:Raycast(origin, targetPosition - origin, raycastParams)
-		if not result then
+		local offset = ObstructionOffsets[sampleIndex] * spread * 0.5
+		if HasClearLine(origin, basePosition + offset, part) then
 			visibleCount += 1
 		end
 	end
@@ -1194,6 +1221,8 @@ function LensFlare.new(camera, flareStyle, part)
 	flareCounter += 1
 	self.BindName = "LensFlareUpdate_" .. flareCounter
 	self.SmoothedObstruction = nil
+	self.Hidden = true
+	self.ParticleAge = 0
 
 	self.Rig = Instance.new("Folder")
 	self.Rig.Name = "LensFlareRig"
@@ -1222,7 +1251,9 @@ function LensFlare.new(camera, flareStyle, part)
 			local attachment = Instance.new("Attachment")
 			attachment.Name = clonedEmitter.Name
 			attachment.Parent = anchor
+			clonedEmitter.Transparency = NumberSequence.new(1)
 			clonedEmitter.Parent = attachment
+			clonedEmitter:Emit(1)
 
 			table.insert(self.EmitterData, {
 				Emitter = clonedEmitter,
@@ -1240,11 +1271,23 @@ function LensFlare.new(camera, flareStyle, part)
 	RunService:BindToRenderStep(self.BindName, Enum.RenderPriority.Camera.Value + 2, function(deltaTime)
 		if self.Enabled then
 			self:Update(deltaTime)
+		else
+			self:Hide()
 		end
 	end)
 	self.Bound = true
 
 	return self
+end
+
+function LensFlare:Hide()
+	if self.Hidden then
+		return
+	end
+	self.Hidden = true
+	for _, data in ipairs(self.EmitterData) do
+		data.Emitter.Transparency = NumberSequence.new(1)
+	end
 end
 
 function LensFlare:Update(deltaTime)
@@ -1303,7 +1346,18 @@ function LensFlare:Update(deltaTime)
 	self.Alpha = behindCamera and 0 or (baseAlpha * obstructionAlpha * strengthAttribute)
 
 	if self.Alpha <= 0.001 then
+		self:Hide()
 		return
+	end
+	self.Hidden = false
+
+	self.ParticleAge += deltaTime
+	if self.ParticleAge >= LensFlareConfig.ParticleLifetime * 0.5 then
+		self.ParticleAge = 0
+		for _, data in ipairs(self.EmitterData) do
+			data.Emitter:Clear()
+			data.Emitter:Emit(1)
+		end
 	end
 
 	local screenCenter = Vector2.new(viewportSize.X, viewportSize.Y) * 0.5
@@ -1312,11 +1366,11 @@ function LensFlare:Update(deltaTime)
 	local fadeTime = 1 - angleAlpha
 
 	local emitterLimit = math.max(1, math.ceil(#self.EmitterData * math.clamp(LensFlareConfig.EmitterFraction or 1, 0, 1)))
-	local particleLifetime = math.clamp(deltaTime * 1.5, 0.01, LensFlareConfig.ParticleLifetime)
 
 	for index, data in ipairs(self.EmitterData) do
 		if index > emitterLimit then
-			break
+			data.Emitter.Transparency = NumberSequence.new(1)
+			continue
 		end
 		local emitter = data.Emitter
 		local position = GetPositionAttribute(emitter:GetAttribute("Position"), data.Position)
@@ -1331,12 +1385,11 @@ function LensFlare:Update(deltaTime)
 		local emitterScreen = screenCenter + emitterOffset
 		local ray = camera:ViewportPointToRay(emitterScreen.X, emitterScreen.Y)
 		data.Anchor.Position = ray.Origin + ray.Direction.Unit * LensFlareConfig.FlareDepth
-		emitter.Lifetime = NumberRange.new(particleLifetime)
 
 		if rotatesValue then
 			emitter.Rotation = NumberRange.new(-math.deg(math.atan2(emitterOffset.Y, emitterOffset.X)))
-		else
-			emitter.Rotation = NumberRange.new(0)
+			emitter:Clear()
+			emitter:Emit(1)
 		end
 
 		local sizeValue = EvaluateFadeValue(emitter:GetAttribute("SizeFade"), fadeTime)
@@ -1358,8 +1411,6 @@ function LensFlare:Update(deltaTime)
 		else
 			emitter.Color = data.BaseColor
 		end
-
-		emitter:Emit(1)
 	end
 end
 
