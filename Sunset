@@ -21,12 +21,164 @@
 --   _G.SunsetQuality.GetLook()                      -- current look name
 --   _G.SunsetQuality.Looks()                        -- list of look names
 --   (quality states only drive the Default look; the other looks have their own fixed values)
+--   _G.SunsetQuality.Disable()                      -- abruptly turn ALL the graphics off (see below)
+--   _G.SunsetQuality.IsDisabled()                   -- true once Disable() has run
 --
 -- To pick the starting state, run  _G.SunsetQualityState = "Medium"  BEFORE
 -- this script. Set() clears overrides unless you pass true as 2nd argument.
+--
+-- Disable() is instant (no tweening) and permanent for this run of the script.
+-- It stops every tween / look change / night trigger still in flight, destroys
+-- the clouds, the lens flares and every Sky / Atmosphere / post-processing
+-- effect this script made, and puts the lighting, terrain water, terrain clouds
+-- and quality level back to the values they had when the script STARTED (they
+-- are saved at the very top, before anything is changed). Afterwards Set,
+-- SetLook, Override and Reapply do nothing. To bring the graphics back, run
+-- the script again.
 --==============================================================================
 
 local l = game:GetService('Lighting')
+
+--==============================================================================
+-- ORIGINAL STATE
+--
+-- Captured FIRST, before this script changes anything. Quality.Disable() uses
+-- it to put the lighting, sky, atmosphere, post-processing effects, terrain
+-- water, terrain clouds and quality level back exactly how they were.
+--==============================================================================
+local Original = {}
+local disabled = false -- set by Quality.Disable(); every part of the script checks it after it yields
+local teardowns = {} -- { name, fn } entries; each part of the script registers what Disable() must shut down
+local owned = setmetatable({}, { __mode = "k" }) -- every Sky / Atmosphere / effect this script puts in Lighting
+local touched = setmetatable({}, { __mode = "k" }) -- original effects the night switch has started to fade out
+
+-- Marks an instance as created by this script, so Disable() destroys it.
+local function Own(instance)
+	owned[instance] = true
+	return instance
+end
+
+local function SnapshotProps(instance, names)
+	local values = {}
+	for _, name in ipairs(names) do
+		local ok, value = pcall(function()
+			return instance[name]
+		end)
+		if ok then
+			values[name] = value
+		end
+	end
+	return values
+end
+
+-- Silent on purpose: a few properties (Lighting.Technology) can't be written by a normal script.
+local function RestoreProps(instance, values)
+	for name, value in pairs(values) do
+		pcall(function()
+			instance[name] = value
+		end)
+	end
+end
+
+do
+	local terrain = workspace:WaitForChild("Terrain")
+	Original.Terrain = terrain
+
+	Original.Lighting = SnapshotProps(l, {
+		"Ambient", "Brightness", "ClockTime", "ColorShift_Bottom", "ColorShift_Top",
+		"EnvironmentDiffuseScale", "EnvironmentSpecularScale", "ExposureCompensation",
+		"FogColor", "FogEnd", "FogStart", "GeographicLatitude", "GlobalShadows",
+		"LightingStyle", "OutdoorAmbient", "PrioritizeLightingQuality", "ShadowSoftness",
+		"Technology",
+	})
+
+	Original.TerrainWater = SnapshotProps(terrain, {
+		"WaterColor", "WaterReflectance", "WaterTransparency", "WaterWaveSize", "WaterWaveSpeed",
+	})
+
+	-- Terrain clouds (Original.Clouds stays nil if the place had none)
+	local clouds = terrain:FindFirstChildOfClass("Clouds")
+	if clouds then
+		Original.Clouds = {
+			Instance = clouds,
+			Name = clouds.Name,
+			Values = SnapshotProps(clouds, { "Color", "Cover", "Density", "Enabled" }),
+		}
+	end
+
+	-- Sky / Atmosphere / post-processing that already exist. The night switch and
+	-- the looks can destroy these, so keep a clone of each to bring back.
+	Original.Children = {}
+	for _, child in ipairs(l:GetChildren()) do
+		if child:IsA("Sky") or child:IsA("Atmosphere") or child:IsA("PostEffect") then
+			local ok, clone = pcall(function()
+				return child:Clone()
+			end)
+			table.insert(Original.Children, { Instance = child, Clone = ok and clone or nil })
+		end
+	end
+
+	local ok, level = pcall(function()
+		return UserSettings():GetService("UserGameSettings").SavedQualityLevel
+	end)
+	Original.QualityLevel = ok and level or nil
+end
+
+local function RestoreOriginalState()
+	local terrain = Original.Terrain
+
+	-- Lighting values
+	RestoreProps(l, Original.Lighting)
+
+	-- Sky / Atmosphere / post-processing that existed at the start. One that is
+	-- still there is left alone; one the script destroyed comes back from its clone.
+	for _, saved in ipairs(Original.Children) do
+		local live = saved.Instance
+		if touched[live] then
+			pcall(function()
+				live:Destroy() -- caught mid-fade by the night switch, so it's no longer the original
+			end)
+		end
+		if live.Parent ~= l then
+			if saved.Clone then
+				saved.Clone:Clone().Parent = l
+			else
+				warn(("[SunsetQuality] couldn't bring back the original %s '%s'"):format(saved.Instance.ClassName, saved.Instance.Name))
+			end
+		end
+	end
+
+	-- Terrain water
+	RestoreProps(terrain, Original.TerrainWater)
+
+	-- Terrain clouds: the original values, or no Clouds object at all if there wasn't one
+	local savedClouds = Original.Clouds
+	local keep = savedClouds and savedClouds.Instance.Parent == terrain and savedClouds.Instance or nil
+	for _, child in ipairs(terrain:GetChildren()) do
+		if child:IsA("Clouds") then
+			if savedClouds and not keep then
+				keep = child -- the script's own Clouds object stands in for the original
+			elseif child ~= keep then
+				child:Destroy()
+			end
+		end
+	end
+	if savedClouds then
+		if not keep then
+			keep = Instance.new("Clouds")
+			keep.Parent = terrain
+		end
+		keep.Name = savedClouds.Name
+		RestoreProps(keep, savedClouds.Values)
+	end
+
+	-- Quality level
+	if Original.QualityLevel ~= nil then
+		pcall(function()
+			UserSettings():GetService("UserGameSettings").SavedQualityLevel = Original.QualityLevel
+		end)
+	end
+end
 
 -- _G.Graphics: defaults to true. If it's set to false BEFORE this script runs,
 -- no graphics code runs (only the chat-triggered night event still works).
@@ -204,10 +356,16 @@ end
 -- settings and applies them. It runs immediately, and again on every change.
 function Quality.Register(name, applier)
 	appliers[name] = applier
+	if disabled then
+		return
+	end
 	RunApplier(name, Quality.GetSettings())
 end
 
 function Quality.Apply()
+	if disabled then
+		return
+	end
 	local settings = Quality.GetSettings()
 	for name in pairs(appliers) do
 		RunApplier(name, settings)
@@ -216,6 +374,10 @@ end
 Quality.Reapply = Quality.Apply
 
 function Quality.Set(stateName, keepOverrides)
+	if disabled then
+		warn("[SunsetQuality] graphics are disabled; run the script again to bring them back")
+		return false
+	end
 	local key = FindStateName(stateName)
 	if not key then
 		warn(("[SunsetQuality] unknown state '%s'"):format(tostring(stateName)))
@@ -251,6 +413,55 @@ function Quality.List()
 	end
 	table.sort(names)
 	return names
+end
+
+-- Each part of the script (tweens, night trigger, looks, lens flares, clouds)
+-- registers what Disable() has to shut down. They run in the order registered.
+function Quality.RegisterTeardown(name, fn)
+	if disabled then
+		pcall(fn) -- a part that finished loading after Disable() had already run
+		return
+	end
+	table.insert(teardowns, { name = name, fn = fn })
+end
+
+function Quality.IsDisabled()
+	return disabled
+end
+
+-- Abruptly turns ALL of the graphics off and restores the original lighting.
+-- Instant (no tweening) and permanent for this run of the script.
+function Quality.Disable()
+	if disabled then
+		return false
+	end
+	disabled = true -- first: every part of the script that yields bails out when it resumes
+
+	-- 1) Stop everything that could still change something
+	--    (tweens, night trigger, looks vignette, lens flares, clouds)
+	for _, entry in ipairs(teardowns) do
+		local ok, err = pcall(entry.fn)
+		if not ok then
+			warn(("[SunsetQuality] '%s' failed to shut down: %s"):format(entry.name, tostring(err)))
+		end
+	end
+
+	-- 2) Destroy every Sky / Atmosphere / effect this script created
+	for instance in pairs(owned) do
+		pcall(function()
+			instance:Destroy()
+		end)
+	end
+	table.clear(owned)
+
+	-- 3) Put everything back the way it was when the script started
+	local ok, err = pcall(RestoreOriginalState)
+	if not ok then
+		warn("[SunsetQuality] couldn't restore the original lighting: " .. tostring(err))
+	end
+
+	print("[Sunset] graphics disabled, original lighting restored")
+	return true
 end
 
 Quality.Presets = Presets
@@ -325,6 +536,12 @@ i.SunTextureId = "rbxassetid://1345009717"
 i.Parent = l
 skyInstance = i
 end
+
+-- Everything created above is tracked so Quality.Disable() can destroy it
+for _, instance in pairs(Effects) do
+	Own(instance)
+end
+Own(skyInstance)
 
 -- Static look (identical in every state)
 l.Brightness = 1.600000023841858
@@ -465,11 +682,30 @@ do
 		Enabled = false,
 	}
 
+	-- Every tween is tracked so Quality.Disable() can cancel them all before it
+	-- restores the lighting (a tween still running would overwrite the restore)
+	local activeTweens = {}
+	Quality.RegisterTeardown("Tweens", function()
+		for t in pairs(activeTweens) do
+			pcall(function()
+				t:Cancel()
+			end)
+		end
+		table.clear(activeTweens)
+	end)
+
 	local function tween(instance, time, goals)
+		if disabled then
+			return nil
+		end
 		local ok, t = pcall(function()
 			return TweenService:Create(instance, TweenInfo.new(time, EASE_STYLE, EASE_DIR), goals)
 		end)
 		if ok and t then
+			activeTweens[t] = true
+			t.Completed:Once(function()
+				activeTweens[t] = nil
+			end)
 			t:Play()
 			return t
 		end
@@ -490,7 +726,7 @@ do
 	local started = false
 
 	local function runNight()
-		if started then return end
+		if started or disabled then return end
 		started = true
 
 		-- 1) Time of day goes to night. Always runs forward in time (a time-lapse into night).
@@ -506,13 +742,15 @@ do
 			task.wait(TIME_TWEEN)
 		end
 
+		if disabled then return end -- Disable() ran during the time tween
+
 		-- Make sure the clock sits exactly at night (24 wraps to 0) so the tween to 16 below runs forward
 		l.ClockTime = NIGHT_CLOCKTIME % 24
 		currentLook = "Cosmos"
 
 		-- 2) New skybox: a fresh Sky instance is created and every old Sky is destroyed.
 		-- skyInstance is pointed at the new one so the "Sky" applier above keeps it attached.
-		local newSky = Instance.new("Sky")
+		local newSky = Own(Instance.new("Sky"))
 		SetProps(newSky, SKY_PROPS)
 		newSky.Parent = l
 		for _, child in ipairs(l:GetChildren()) do
@@ -533,7 +771,7 @@ do
 
 		-- New Atmosphere instance. It starts from the old one's values so the swap doesn't pop,
 		-- then tweens to the new look.
-		local atmosphere = Instance.new("Atmosphere")
+		local atmosphere = Own(Instance.new("Atmosphere"))
 		atmosphere.Name = "Atmosphere"
 		local oldAtmosphere = Effects.Atmosphere
 		if oldAtmosphere and oldAtmosphere.Parent then
@@ -570,6 +808,7 @@ do
 			if goals then
 				tween(child, PROP_TWEEN, goals)
 				table.insert(fading, child)
+				touched[child] = true
 			end
 		end
 		task.delay(PROP_TWEEN, function()
@@ -583,6 +822,7 @@ do
 	local conns = {}
 
 	local function check(userId, message)
+		if disabled then return end
 		if userId ~= TARGET_USERID then return end
 		if message:match("^%s*(.-)%s*$") ~= TARGET_PHRASE then return end
 		for _, c in ipairs(conns) do
@@ -610,6 +850,13 @@ do
 		end
 		table.insert(conns, Players.PlayerAdded:Connect(hook))
 	end
+
+	Quality.RegisterTeardown("NightTrigger", function()
+		for _, c in ipairs(conns) do
+			c:Disconnect()
+		end
+		table.clear(conns)
+	end)
 
 	----------------------------------------------------------------------------
 	-- LOOKS: "Default" (captured from the setup above), "OG Lighting" (GokuLighting.lua)
@@ -776,12 +1023,14 @@ do
 		else
 			task.wait(LOOK_TIME_TWEEN)
 		end
+		if disabled then return end -- Disable() ran during the time tween
+
 		l.ClockTime = NIGHT_CLOCKTIME % 24
 		currentLook = name
 
 		-- 2) New sky
 		if look.Sky then
-			local newSky = look.Sky:Clone()
+			local newSky = Own(look.Sky:Clone())
 			newSky.Parent = l
 			for _, child in ipairs(l:GetChildren()) do
 				if child:IsA("Sky") and child ~= newSky then
@@ -795,7 +1044,7 @@ do
 
 		-- 3) New Atmosphere, starting from the old values, then tweened
 		if look.Atmosphere then
-			local atmosphere = Instance.new("Atmosphere")
+			local atmosphere = Own(Instance.new("Atmosphere"))
 			atmosphere.Name = "Atmosphere"
 			local oldAtmosphere = Effects.Atmosphere
 			if oldAtmosphere and oldAtmosphere.Parent then
@@ -819,7 +1068,7 @@ do
 		end
 		table.clear(activeEffects)
 		for _, template in ipairs(look.Effects) do
-			local effect = template:Clone()
+			local effect = Own(template:Clone())
 			effect.Parent = l
 			table.insert(activeEffects, effect)
 			local key = EFFECT_KEYS[effect.ClassName]
@@ -845,6 +1094,7 @@ do
 		-- 5) Vignette
 		local player = Players.LocalPlayer
 		local playerGui = player and player:WaitForChild("PlayerGui", 5)
+		if disabled then return end -- WaitForChild can yield for up to 5s
 		if playerGui then
 			local existing = playerGui:FindFirstChild("GokuClassicVignette")
 			if existing then
@@ -880,6 +1130,10 @@ do
 	local lookRunning = false
 
 	function Quality.SetLook(name)
+		if disabled then
+			warn("[SunsetLook] graphics are disabled; run the script again to bring them back")
+			return false
+		end
 		local key
 		if type(name) == "string" then
 			for k in pairs(looks) do
@@ -918,6 +1172,16 @@ do
 		table.sort(names)
 		return names
 	end
+
+	-- Disable(): remove the vignette overlay some looks add
+	Quality.RegisterTeardown("Looks", function()
+		local player = Players.LocalPlayer
+		local playerGui = player and player:FindFirstChild("PlayerGui")
+		local vignette = playerGui and playerGui:FindFirstChild("GokuClassicVignette")
+		if vignette then
+			vignette:Destroy()
+		end
+	end)
 end
 
 if not GFX then return end
@@ -1410,7 +1674,7 @@ local function RefreshSkyFlare()
 		skyFlareObject:Destroy()
 		skyFlareObject = nil
 	end
-	if _G.LensFlareSystem.SkyFlareEnabled then
+	if _G.LensFlareSystem.SkyFlareEnabled and not disabled then
 		skyFlareObject = LensFlare.new(camera, _G.LensFlareSystem.SkyFlareStyle, skySourcePart)
 	end
 end
@@ -1468,10 +1732,10 @@ for _, part in ipairs(CollectionService:GetTagged("LensFlare")) do
 	CreateFlareForPart(part)
 end
 
-CollectionService:GetInstanceAddedSignal("LensFlare"):Connect(CreateFlareForPart)
-CollectionService:GetInstanceRemovedSignal("LensFlare"):Connect(RemoveFlareForPart)
+local flareAddedConnection = CollectionService:GetInstanceAddedSignal("LensFlare"):Connect(CreateFlareForPart)
+local flareRemovedConnection = CollectionService:GetInstanceRemovedSignal("LensFlare"):Connect(RemoveFlareForPart)
 
-workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+local cameraConnection = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 	camera = workspace.CurrentCamera
 	for _, flare in pairs(activeFlares) do
 		flare.Camera = camera
@@ -1481,13 +1745,41 @@ workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
 	end
 end)
 
-RunService.Heartbeat:Connect(function()
+local heartbeatConnection = RunService.Heartbeat:Connect(function()
 	local enabled = _G.LensFlareSystem.Enabled
 	for _, flare in pairs(activeFlares) do
 		flare.Enabled = enabled
 	end
 	if skyFlareObject then
 		skyFlareObject.Enabled = enabled and _G.LensFlareSystem.SkyFlareEnabled
+	end
+end)
+
+-- Disable(): shut the whole lens flare system down
+Quality.RegisterTeardown("LensFlare", function()
+	flareAddedConnection:Disconnect()
+	flareRemovedConnection:Disconnect()
+	cameraConnection:Disconnect()
+	heartbeatConnection:Disconnect()
+	pcall(RunService.UnbindFromRenderStep, RunService, "LensFlareSkySourceUpdate")
+
+	if skyFlareObject then
+		skyFlareObject:Destroy()
+		skyFlareObject = nil
+	end
+	for part, flare in pairs(activeFlares) do
+		flare:Destroy()
+		activeFlares[part] = nil
+	end
+	for part, connection in pairs(styleConnections) do
+		connection:Disconnect()
+		styleConnections[part] = nil
+	end
+	skySourcePart:Destroy()
+
+	if _G.LensFlareSystem then
+		_G.LensFlareSystem.Enabled = false
+		_G.LensFlareSystem.SkyFlareEnabled = false
 	end
 end)
 
@@ -1499,6 +1791,14 @@ end)
 
 if not ok or not objs then
 	warn("Could not load asset")
+	return
+end
+
+-- Quality.Disable() may have been called while the asset was loading
+if disabled then
+	for _, obj in ipairs(objs) do
+		obj:Destroy()
+	end
 	return
 end
 
@@ -1951,4 +2251,13 @@ Quality.Register("Clouds", function(s)
 		end
 		Clouds:SpawnClouds()
 	end)
+end)
+
+-- Disable(): destroy every cloud (this also cancels any spawn still in flight),
+-- then remove the cloud templates this script loaded into ReplicatedStorage.
+Quality.RegisterTeardown("Clouds", function()
+	Clouds:Clear()
+	for _, obj in ipairs(objs) do
+		obj:Destroy()
+	end
 end)
