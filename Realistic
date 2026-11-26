@@ -1,0 +1,4876 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Lighting = game:GetService("Lighting")
+local AssetService = game:GetService("AssetService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local Config = {
+	StartHour = "GoldenHour",
+	StartPlaying = false,
+	StartSpeedIndex = 1,
+	Speeds = { 1, 60, 600 },
+	SpeedLabels = { "1\u{00D7} real time", "60\u{00D7}", "600\u{00D7}" },
+	-- Outside control. Another script can drive this one live through _G (getgenv also works for reading):
+	--   _G.Clouds = true / false      turns the clouds on or off (nil = use Config.Clouds.Enabled)
+	--   _G.CloudPreset = "Storm"      switches the cloud weather (any name in Config.Clouds.Presets, any capitalisation)
+	--   _G.GeorgiaSkyPort.Pause() / Play() / TogglePlay() / SetTime(hour) / SetSpeed(multiplier) / SetClouds(bool) / SetCloudPreset(name)
+	Api = {
+		CloudsFlag = "Clouds",
+		CloudPresetFlag = "CloudPreset",
+		-- Seconds between checks of the two flags above
+		PollInterval = 0.2,
+	},
+	StudsPerMeter = 3.5714285714,
+	Realism = {
+		MultiScatter = 1,
+		MultiScatterAerosol = 6e-5,
+		MultiScatterAltitudes = 8,
+		MultiScatterCosines = 12,
+		MultiScatterDirections = 12,
+		MultiScatterSteps = 8,
+		AmbientRings = 5,
+		AmbientSpokes = 6,
+		AmbientSteps = 10,
+	},
+	Sky = {
+		HalfSize = 4000,
+		FaceResolution = 192,
+		StarResolution = 768,
+		LutElevations = 160,
+		LutAzimuths = 96,
+		SliceBudgetSeconds = 0.0025,
+		MinRefreshInterval = 0.6,
+		NightGrain = 0,
+		StarsEnabled = true,
+		SunSpriteSize = 192,
+		SunSpriteHalfAngle = 3.5,
+		MoonSpriteSize = 192,
+		MoonSpriteHalfAngle = 2,
+		HaloSpriteSize = 384,
+		HaloSpriteHalfAngle = 26,
+		HaloDistance = 2000,
+		HaloStrength = 0.15,
+		CelestialDistanceFraction = 0.97,
+		CubeThickness = 4,
+		TileOverlap = 4,
+	},
+	Lighting = {
+		Enabled = true,
+		AlignEngineSun = true,
+		ManageAtmosphere = true,
+		ManageEffects = true,
+		AmbientScale = 1,
+		BrightnessScale = 1,
+		AtmosphereDensityScale = 1,
+		UpdateInterval = 0.1,
+		-- Sky driven environment light. The engine only takes one ambient colour, so the upper sky is integrated
+		-- once per update and mixed for the surfaces that matter: roads and roofs (up), facades (wall), undersides (down).
+		Environment = {
+			Enabled = true,
+			UpWeight = 0.45,
+			WallWeight = 0.45,
+			DownWeight = 0.1,
+			GroundAlbedo = 0.2,
+			-- Sunlit facades bounce warm light into the street
+			FacadeAlbedo = 0.3,
+			FacadeViewFactor = 0.3,
+			-- Eyes and cameras adapt to the dim ground at low sun while the sky keeps its own exposure.
+			-- Extra exposure (x) at golden hour, fading out toward noon and into the night.
+			AdaptationLift = 1,
+			-- Shadow edges widen as the sun drops and shadows get long
+			ShadowSoftnessHigh = 0.2,
+			ShadowSoftnessLow = 0.45,
+		},
+	},
+	Hud = {
+		Enabled = false,
+	},
+	LensFlare = {
+		Enabled = true,
+		CacheFolder = "GeorgiaSkyFlare",
+		CacheVersion = 1,
+		DisplayOrder = 10,
+		-- Pieces are additive ParticleEmitters / a Beam parked this many studs in front of the camera.
+		-- ParticleRotationSign flips ghost rotation if crescents/discs point away from the sun.
+		Depth = 2,
+		ParticleRotationSign = -1,
+		Urls = {
+			glow = "https://raw.githubusercontent.com/NetlessScripter/KiAura/refs/heads/main/flare_glow.png",
+			starburst = "https://raw.githubusercontent.com/NetlessScripter/KiAura/refs/heads/main/flare_starburst.png",
+			streak = "https://raw.githubusercontent.com/NetlessScripter/KiAura/refs/heads/main/flare_streak.png",
+			crescent = "https://raw.githubusercontent.com/NetlessScripter/KiAura/refs/heads/main/ghost_crescent.png",
+			disc = "https://raw.githubusercontent.com/NetlessScripter/KiAura/refs/heads/main/ghost_disc.png",
+			hex = "https://raw.githubusercontent.com/NetlessScripter/KiAura/refs/heads/main/ghost_hex.png",
+			ring = "https://raw.githubusercontent.com/NetlessScripter/KiAura/refs/heads/main/ghost_ring.png",
+			dirt = "",
+		},
+		Intensity = 1,
+		-- Sun brightness as the lens sees it: peak sun transmittance x camera exposure, mapped to 0..1.
+		-- Flare is at full strength from about 2 degrees up and fades smoothly as the sun sinks into the haze.
+		GlareReference = 0.12,
+		GlareExponent = 0.35,
+		-- ColorSoftening < 1 desaturates the very red low sun the way camera white balance does.
+		-- SunColorLift mixes the tint toward white so the additive flare stays neutral over the warm sky.
+		ColorSoftening = 0.55,
+		SunColorLift = 0.35,
+		FadeInElevationStart = -0.5,
+		FadeInElevationEnd = 0.3,
+		EdgeFadeStart = 0.85,
+		EdgeFadeEnd = 1.3,
+		OcclusionDistance = 8000,
+		OcclusionSpreadDegrees = 0.8,
+		OcclusionFadeInSeconds = 0.35,
+		OcclusionFadeOutSeconds = 0.1,
+		-- Sizes are fractions of the short screen side. The same glow texture is stacked three times
+		-- (wide veil, mid bloom, tight core) so the falloff around the sun is a real radial profile.
+		Veil = { size = 2.4, alpha = 0.18, tint = 1 },
+		Bloom = { size = 0.85, alpha = 0.5, tint = 0.95 },
+		Core = { size = 0.2, alpha = 0.85, tint = 0.3 },
+		-- Anamorphic streak stays horizontal and mostly blue, like the coating colour it comes from.
+		Streak = { width = 1.2, aspect = 4.886, alpha = 0.3, tint = 0.12 },
+		-- Diffraction spikes come from the aperture, so they are fixed to the screen and never turn with the sun.
+		-- rotationDegrees = 0 keeps them lined up with the hexagon ghosts. They grow with sun brightness.
+		Starburst = { size = 0.85, alpha = 0.7, tint = 0.75, minScale = 0.55, rotationDegrees = 0 },
+		-- Direction (screen degrees, y down) the bright edge of each rotatable texture faces in the source image
+		TextureNormalDegrees = { crescent = 135, disc = 45 },
+		GhostStrength = 1,
+		-- Ghosts fade as they near the screen edge, dim a little as the sun leaves the centre,
+		-- calm down when the sun sits on the optical axis (they all stack there) and grow slightly off axis.
+		GhostEdgeFadeStart = 0.62,
+		GhostEdgeFadeEnd = 1.05,
+		GhostDistanceFalloff = 0.3,
+		GhostOnAxisFloor = 0.35,
+		GhostOnAxisRamp = 0.22,
+		GhostSizeGrowth = 0.25,
+		DirtAlpha = 0.35,
+		-- k is the position on the line from the sun (0) through the screen centre (1) to its mirror point (2).
+		-- Hexagon ghosts are never rotated (same aperture shape as the spikes); crescents and discs face the sun.
+		-- hue is an optional per ghost coating colour multiplied into the sun tint.
+		Ghosts = {
+			{ texture = "hex", k = -0.22, size = 0.07, alpha = 0.9, tint = 0.55 },
+			{ texture = "hex", k = 0.22, size = 0.11, alpha = 1, tint = 0.6, hue = Color3.new(0.85, 0.95, 1) },
+			{ texture = "ring", k = 0.48, size = 0.22, alpha = 0.8, tint = 0.55 },
+			{ texture = "disc", k = 0.74, size = 0.3, alpha = 0.75, tint = 0.8 },
+			{ texture = "ring", k = 1.0, size = 0.62, alpha = 0.45, tint = 0.6 },
+			{ texture = "crescent", k = 1.2, size = 0.26, alpha = 0.85, tint = 0.35 },
+			{ texture = "hex", k = 1.42, size = 0.15, alpha = 1, tint = 0.55, hue = Color3.new(1, 0.9, 1) },
+			{ texture = "disc", k = 1.66, size = 0.56, alpha = 0.5, tint = 0.8 },
+			{ texture = "hex", k = 1.88, size = 0.075, alpha = 1, tint = 0.5 },
+			{ texture = "ring", k = 2.12, size = 0.2, alpha = 0.75, tint = 0.55 },
+			{ texture = "crescent", k = 2.45, size = 0.15, alpha = 0.6, tint = 0.35 },
+		},
+	},
+	-- Volumetric clouds: camera facing / flat particle puffs, one alpha body layer plus one additive sunlit layer each.
+	-- All distances are studs. Altitudes are world Y. "real" altitudes are metres and only drive the lighting, so
+	-- high cloud keeps catching sunlight after low cloud has gone dark, the way it does in real life.
+	Clouds = {
+		Enabled = true,
+		-- Clear, FairWeather, Scattered, Broken, Overcast, Storm (see Presets). Starting preset only. Change it live with _G.CloudPreset = "Storm" or _G.GeorgiaSkyPort.SetCloudPreset("Storm")
+		Preset = "Scattered",
+		-- Scales how many clouds each preset spawns (1 = full amount, same on every device)
+		Quality = 1,
+		-- Multiplies the cloud counts of the preset below (on top of Quality). Density is for puff clouds (humilis, cumulus,
+		-- congestus, cumulonimbus), LayerDensity for flat layer clouds (stratus, stratocumulus, altostratus, altocumulus,
+		-- cirrostratus, cirrus). Layers are kept lower because big overlapping sheets cost the most fill rate. If the frame
+		-- rate drops, lower these first (1 = the original amount).
+		Density = 3,
+		LayerDensity = 1.5,
+		-- How far apart clouds are placed, as a fraction of their combined radius (lower = clustered closer together)
+		Spacing = { convective = 0.5, layer = 0.2 },
+		CacheFolder = "GeorgiaSkyClouds",
+		CacheVersion = 1,
+		BaseUrl = "https://raw.githubusercontent.com/NetlessScripter/Clouds/refs/heads/main/",
+		Files = {
+			"cumulus_puff", "cumulus_erode", "cumulus_base", "cumulonimbus_anvil", "stratocumulus_sheet",
+			"stratus_veil", "altocumulus_field", "cirrus_streaks", "cirrostratus_veil",
+		},
+		-- Clouds live in a square around the camera and wrap as it moves, so the sky never runs out and nothing is
+		-- ever created or destroyed while playing. Must stay below Config.Sky.HalfSize: the sky cube is opaque and
+		-- hides everything outside it.
+		FieldRadius = 3500,
+		-- Fraction of FieldRadius where clouds start to dissolve (they are fully gone at FieldRadius)
+		FadeStart = 0.9,
+		-- Extra room past FieldRadius where a cloud teleports to the far side, completely invisible
+		WrapMargin = 650,
+		-- Clouds fade out this far above or below the camera (sky cube half size is 4000)
+		VerticalLimit = 3950,
+		AltitudeOffset = 0,
+		Seed = 4177,
+		-- Wind blows toward this direction (x east, z south). Real Atlanta upper air flows from the west.
+		WindDirX = 0.92,
+		WindDirZ = -0.38,
+		-- Time of day speed-ups drift the clouds too, up to this multiple
+		DriftTimeCap = 8,
+		-- Extinction per stud at density 1. One puff across is an optical depth of about 6, which is what makes a
+		-- puff behind another puff dark and a puff on the sun side bright.
+		Extinction = 0.025,
+		Albedo = 0.92,
+		-- Sunlight scattered toward the viewer, relative to a white diffuse surface
+		DirectGain = 0.62,
+		-- Light that leaks into deep shadow through multiple scattering (fraction of unshadowed sun)
+		DirectFloor = 0.12,
+		-- Share of the direct sun painted into the alpha body so the shaded side is not pure ambient
+		BodyDirectShare = 0.22,
+		BodyOpacity = 0.96,
+		-- Brightness multiplier of the additive sunlit layer (display space)
+		LightGain = 0.9,
+		-- Distant clouds blend toward the sky colour behind them: fraction at infinity, and the distance scale
+		AerialStrength = 0.55,
+		AerialDistance = 3800,
+		-- The sunlit layer fades out toward this distance (its light is folded into the body colour, saving fill rate)
+		LightDistance = 5200,
+		-- Puffs slowly grow and shrink by this fraction so cumulus looks alive
+		Breath = 0.035,
+		-- Atmospheric dynamics. These only shape the geometry, opacity and size of the clouds: the colour / lighting model
+		-- is not touched. Per cloud type knobs live in Shapes (shear, stable, fan, anvilStretch) and Sheets (stretch, mix).
+		Physics = {
+			-- Entrainment: dry air mixing into the edges and top of a cloud evaporates droplets, so the outermost puffs are
+			-- thinner and ragged. Fraction of opacity removed at the very edge (0 = off).
+			EdgeErosion = 0.3,
+			-- Condensation and evaporation: turbulent eddies thicken and thin pockets of cloud. Opacity swing of an exposed
+			-- edge puff (the cloud core stays steady), the length of one cycle in seconds { min, max }, and how much of the
+			-- swing also grows (condensing) or shrinks (evaporating) the puff.
+			PulseAmount = 0.22,
+			PulsePeriod = { 45, 130 },
+			PulseSize = 0.3,
+			-- Shear and eddies shed ragged fragments downwind of tall clouds: fragments per puff, scaled up with shear
+			Fragments = 0.16,
+		},
+		-- Flat sheets use VelocityPerpendicular particles. If your client draws them upright, set this true to fall
+		-- back to camera facing sheets.
+		SheetsAsBillboards = false,
+		-- false: convective puffs keep a fixed world orientation (they do NOT rotate to face the camera).
+		-- true: the old behaviour, every puff turns to face the camera.
+		PuffsFacingCamera = false,
+		-- Fixed puffs fade out as the camera sees them edge on: fade from..to (abs cosine between view ray and puff normal)
+		PuffEdgeFade = { 0.1, 0.45 },
+		-- Flips the in plane rotation of flat sheets if streaks point the wrong way relative to the wind
+		SheetRotationSign = 1,
+		-- Flat sheets fade out when the camera is level with them (edge on): fade from..to studs of height difference
+		SheetNear = { 12, 160 },
+		-- Work budgets per frame (seconds / count)
+		RefreshBudget = 0.004,
+		MaxRefreshPerFrame = 240,
+		ShadowBudget = 0.002,
+		BuildBudget = 0.008,
+		-- Camera inside a cloud: how strongly the atmosphere is replaced by cloud fog
+		FogDensity = 0.72,
+		-- How much a cloud on the sun ray dims the real sunlight (exp(-SunDimming * optical depth))
+		SunDimming = 0.7,
+		-- Cloud counts per preset. Kinds: humilis, cumulus, congestus, cumulonimbus, stratus, stratocumulus,
+		-- altostratus, altocumulus, cirrostratus, cirrus
+		Presets = {
+			Clear = { cirrus = 3 },
+			FairWeather = { humilis = 10, cumulus = 9, congestus = 1, altocumulus = 2, cirrus = 4 },
+			Scattered = { humilis = 8, cumulus = 13, congestus = 3, altocumulus = 3, cirrus = 5, cirrostratus = 1 },
+			Broken = { cumulus = 10, congestus = 3, stratocumulus = 7, altostratus = 2, altocumulus = 4, cirrostratus = 2, cirrus = 2 },
+			Overcast = { stratus = 6, stratocumulus = 8, altostratus = 4, altocumulus = 3, cirrostratus = 3 },
+			Storm = { cumulonimbus = 2, congestus = 6, cumulus = 6, stratocumulus = 6, altostratus = 3, stratus = 4 },
+		},
+		-- Every layer is raised well above the ground. Keep the highest layers below VerticalLimit (3850) and the sky cube
+		-- (Config.Sky.HalfSize = 4000): that is the ceiling. To nudge everything up or down at once use AltitudeOffset.
+		-- baseY: world Y of the cloud base. realBase / realTop: metres, lighting only. speed: studs per second.
+		-- veer: degrees the wind turns with height. Clouds are steered by the wind at their own altitude, so speed and veer
+		-- grow with height and the high ice cloud is carried along by the jet stream.
+		Layers = {
+			humilis = { baseY = 2900, realBase = 1100, realTop = 1500, speed = 3.5, veer = 0 },
+			cumulus = { baseY = 2900, realBase = 1500, realTop = 2700, speed = 4.5, veer = 0 },
+			congestus = { baseY = 2400, realBase = 1500, realTop = 6000, speed = 5, veer = 4 },
+			cumulonimbus = { baseY = 1950, realBase = 1400, realTop = 11500, speed = 6, veer = 8 },
+			stratus = { baseY = 2600, realBase = 700, realTop = 800, speed = 3, veer = 0 },
+			stratocumulus = { baseY = 3100, realBase = 1900, realTop = 2000, speed = 4.5, veer = 4 },
+			altostratus = { baseY = 3300, realBase = 3200, realTop = 3400, speed = 6, veer = 8 },
+			altocumulus = { baseY = 3450, realBase = 4500, realTop = 4700, speed = 8, veer = 12 },
+			cirrostratus = { baseY = 3550, realBase = 8500, realTop = 8700, speed = 13, veer = 22 },
+			cirrus = { baseY = 3650, realBase = 9500, realTop = 9700, speed = 17, veer = 28 },
+		},
+		-- Convective clouds are built from overlapping puffs. width / height / count are { min, max }.
+		-- shear: studs the cloud leans downwind per stud of height (wind changes with height), shearTurn: degrees the wind
+		-- turns from base to top. stable: height fraction of a stable layer where rising air stalls and the dome flattens
+		-- and fans out sideways (fan = how far). anvil: spread into an anvil there, anvilStretch: how far it is dragged downwind.
+		Shapes = {
+			humilis = { width = { 520, 900 }, height = { 140, 240 }, count = { 9, 13 }, flat = 1.7, shear = 0.06, stable = 0.85, fan = 0.2 },
+			cumulus = { width = { 650, 1100 }, height = { 380, 640 }, count = { 18, 26 }, flat = 1, shear = 0.12, shearTurn = 6, stable = 0.88, fan = 0.25 },
+			congestus = { width = { 480, 720 }, height = { 900, 1400 }, count = { 28, 38 }, towering = true, shear = 0.3, shearTurn = 14, stable = 0.9, fan = 0.35 },
+			cumulonimbus = { width = { 650, 850 }, height = { 1500, 1850 }, count = { 56, 70 }, towering = true, anvil = true, shear = 0.28, shearTurn = 20, stable = 0.93, fan = 0.45, anvilStretch = 1.6 },
+		},
+		-- Layer clouds are patches of flat sheets. size = { min, max } width, patch = { min, max } sheets per patch,
+		-- spread = how far sheets of one patch wander from its centre, rotation = degrees of scatter around the wind.
+		-- tauVis: visual optical depth, tauSun: how much of it the real sunlight feels, thick: height of the layer
+		-- (camera inside it is fogged), opacity: alpha of the body layer (0 = additive only, like thin ice cloud),
+		-- boost: extra scattering efficiency for thin ice cloud.
+		-- stretch: wind shear drags the patch into streaks, it spreads this many times further along the wind than across it.
+		-- mix: strength of the slow thickening and thinning of each sheet (cloud-top cooling drives overturning in layers).
+		Sheets = {
+			stratus = { tex = { "stratus_veil" }, size = { 1500, 2400 }, patch = { 3, 5 }, spread = 900, jitterY = 40, rotation = 180, tauVis = 14, tauSun = 14, thick = 90, opacity = 0.95, dens = 0.9, stretch = 1, mix = 0.1 },
+			stratocumulus = { tex = { "stratocumulus_sheet" }, size = { 1100, 1800 }, patch = { 2, 4 }, spread = 800, jitterY = 50, rotation = 180, tauVis = 10, tauSun = 10, thick = 70, opacity = 0.95, dens = 0.9, stretch = 1, mix = 0.24 },
+			altostratus = { tex = { "stratus_veil" }, size = { 1800, 2800 }, patch = { 3, 4 }, spread = 1000, jitterY = 25, rotation = 20, tauVis = 6, tauSun = 2.2, thick = 30, opacity = 0.7, dens = 0.85, stretch = 1.5, mix = 0.1 },
+			altocumulus = { tex = { "altocumulus_field" }, size = { 1100, 1700 }, patch = { 2, 3 }, spread = 700, jitterY = 40, rotation = 35, tauVis = 4, tauSun = 1.2, thick = 40, opacity = 0.8, dens = 0.85, stretch = 1.3, mix = 0.2 },
+			cirrostratus = { tex = { "cirrostratus_veil" }, size = { 1700, 2500 }, patch = { 2, 3 }, spread = 800, jitterY = 20, rotation = 25, tauVis = 1.2, tauSun = 0.2, thick = 0, opacity = 0, dens = 0.8, boost = 5, stretch = 1.8, mix = 0.1 },
+			cirrus = { tex = { "cirrus_streaks", "cirrus_streaks", "cirrostratus_veil" }, size = { 1200, 2000 }, patch = { 2, 3 }, spread = 800, jitterY = 20, rotation = 28, tauVis = 0.5, tauSun = 0.08, thick = 0, opacity = 0, dens = 0.85, boost = 6, stretch = 2.4, mix = 0.12 },
+		},
+	},
+}
+
+if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled then
+	Config.Sky.FaceResolution = 160
+	Config.Sky.StarResolution = 512
+	Config.Sky.LutElevations = 128
+	Config.Sky.LutAzimuths = 80
+	Config.Sky.SunSpriteSize = 128
+	Config.Sky.MoonSpriteSize = 128
+	Config.Sky.HaloSpriteSize = 256
+end
+
+local function getSharedEnvironment()
+	local ok, environment = pcall(function()
+		return getgenv()
+	end)
+	if ok and type(environment) == "table" then
+		return environment
+	end
+	return _G
+end
+
+local sharedEnvironment = getSharedEnvironment()
+-- Remove a previous run, whichever table it registered in
+for _, environment in ipairs({ sharedEnvironment, _G }) do
+	local previous = environment.GeorgiaSkyPort
+	if previous and type(previous.Destroy) == "function" then
+		pcall(previous.Destroy)
+	end
+	environment.GeorgiaSkyPort = nil
+end
+
+-- Outside flags are read from _G first, then from the executor environment; the API writes to _G
+local function readExternal(name)
+	local value = _G[name]
+	if value == nil then
+		value = sharedEnvironment[name]
+	end
+	return value
+end
+
+local function writeExternal(name, value)
+	_G[name] = value
+end
+
+local Cleanup = { tasks = {} }
+
+function Cleanup.add(callback)
+	Cleanup.tasks[#Cleanup.tasks + 1] = callback
+end
+
+function Cleanup.run()
+	for index = #Cleanup.tasks, 1, -1 do
+		pcall(Cleanup.tasks[index])
+	end
+	table.clear(Cleanup.tasks)
+end
+
+local function track(instance)
+	Cleanup.add(function()
+		instance:Destroy()
+	end)
+	return instance
+end
+
+local function connect(signal, callback)
+	local connection = signal:Connect(callback)
+	Cleanup.add(function()
+		connection:Disconnect()
+	end)
+	return connection
+end
+
+local function notify(message)
+	warn("[GeorgiaSky] " .. message)
+end
+
+local STUDS_PER_METER = Config.StudsPerMeter
+
+local Core = (function()
+local Core = {}
+
+local sqrt, exp, abs, floor, sin, cos, tan, asin, acos, atan2, log, min, max = math.sqrt, math.exp, math.abs, math.floor, math.sin, math.cos, math.tan, math.asin, math.acos, math.atan2, math.log, math.min, math.max
+local PI = math.pi
+local DEG = PI / 180
+
+local function clamp(x, lo, hi)
+	if x < lo then return lo elseif x > hi then return hi end
+	return x
+end
+
+local function smoothstep(e0, e1, x)
+	local t = (x - e0) / (e1 - e0)
+	if t < 0 then t = 0 elseif t > 1 then t = 1 end
+	return t * t * (3 - 2 * t)
+end
+
+local function mix(a, b, t)
+	return a + (b - a) * t
+end
+
+local function fract(x)
+	return x - floor(x)
+end
+
+local function hash2(px, py)
+	px = fract(px * 123.34)
+	py = fract(py * 456.21)
+	local d = px * (px + 45.32) + py * (py + 45.32)
+	px = px + d
+	py = py + d
+	return fract(px * py)
+end
+
+local function valueNoise(px, py)
+	local ix, iy = floor(px), floor(py)
+	local fx, fy = px - ix, py - iy
+	fx = fx * fx * (3 - 2 * fx)
+	fy = fy * fy * (3 - 2 * fy)
+	local a = hash2(ix, iy)
+	local b = hash2(ix + 1, iy)
+	local c = hash2(ix, iy + 1)
+	local d = hash2(ix + 1, iy + 1)
+	return mix(mix(a, b, fx), mix(c, d, fx), fy)
+end
+
+Core.clamp = clamp
+Core.smoothstep = smoothstep
+Core.mix = mix
+Core.fract = fract
+Core.hash2 = hash2
+Core.valueNoise = valueNoise
+
+local function aces(x)
+	local v = (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)
+	if v < 0 then return 0 elseif v > 1 then return 1 end
+	return v
+end
+Core.aces = aces
+
+local SRGB_TABLE_SIZE = 4096
+local srgbTable = table.create(SRGB_TABLE_SIZE + 1)
+for i = 0, SRGB_TABLE_SIZE do
+	local x = i / SRGB_TABLE_SIZE
+	if x <= 0.0031308 then
+		srgbTable[i + 1] = x * 12.92
+	else
+		srgbTable[i + 1] = 1.055 * x ^ (1 / 2.4) - 0.055
+	end
+end
+
+local function srgbEncode(x)
+	if x <= 0 then return 0 end
+	if x >= 1 then return 1 end
+	local f = x * SRGB_TABLE_SIZE
+	local i = floor(f)
+	local t = f - i
+	local a = srgbTable[i + 1]
+	local b = srgbTable[i + 2]
+	return a + (b - a) * t
+end
+Core.srgbEncode = srgbEncode
+
+local function srgbDecode(x)
+	if x <= 0.04045 then return x / 12.92 end
+	return ((x + 0.055) / 1.055) ^ 2.4
+end
+Core.srgbDecode = srgbDecode
+
+local function exposeToDisplay(r, g, b, exposure)
+	r, g, b = r * exposure, g * exposure, b * exposure
+	local luminance = r * 0.2126 + g * 0.7152 + b * 0.0722
+	local sk = 1 - smoothstep(0.004, 0.12, luminance)
+	local rod = (r * 0.06 + g * 0.6 + b * 0.34)
+	local mixAmount = sk * 0.8
+	r = r + (rod * 0.72 - r) * mixAmount
+	g = g + (rod * 0.9 - g) * mixAmount
+	b = b + (rod * 1.25 - b) * mixAmount
+	return srgbEncode(aces(r)), srgbEncode(aces(g)), srgbEncode(aces(b)), sk
+end
+Core.exposeToDisplay = exposeToDisplay
+
+Core.DEG = DEG
+Core.PI = PI
+
+return Core
+end)()
+local Astro = (function()
+local Astro = {}
+
+local floor, sin, cos, tan, asin, acos, atan2, sqrt, pow, min, max, abs = math.floor, math.sin, math.cos, math.tan, math.asin, math.acos, math.atan2, math.sqrt, math.pow or function(a, b) return a ^ b end, math.min, math.max, math.abs
+local PI = math.pi
+local DEG = PI / 180
+
+local LATITUDE = 33.749
+local LONGITUDE = -84.388
+
+Astro.Latitude = LATITUDE
+Astro.Longitude = LONGITUDE
+
+local function daysFromCivil(year, month, day)
+	local y = year
+	local m = month
+	if m <= 2 then
+		y = y - 1
+	end
+	local era = floor(y / 400)
+	local yoe = y - era * 400
+	local mp = (m + 9) % 12
+	local doyShifted = floor((153 * mp + 2) / 5) + day - 1
+	local doe = yoe * 365 + floor(yoe / 4) - floor(yoe / 100) + doyShifted
+	return era * 146097 + doe - 719468
+end
+
+local function easternOffsetHours(year, month, day)
+	local marchFirst = daysFromCivil(year, 3, 1)
+	local marchFirstWeekday = (marchFirst + 4) % 7
+	local secondSundayMarch = 1 + ((7 - marchFirstWeekday) % 7) + 7
+	local novemberFirst = daysFromCivil(year, 11, 1)
+	local novemberFirstWeekday = (novemberFirst + 4) % 7
+	local firstSundayNovember = 1 + ((7 - novemberFirstWeekday) % 7)
+	local isDaylight
+	if month > 3 and month < 11 then
+		isDaylight = true
+	elseif month == 3 then
+		isDaylight = day >= secondSundayMarch
+	elseif month == 11 then
+		isDaylight = day < firstSundayNovember
+	else
+		isDaylight = false
+	end
+	if isDaylight then
+		return -4, true
+	end
+	return -5, false
+end
+
+Astro.easternOffsetHours = easternOffsetHours
+
+function Astro.setDate(year, month, day, overrideTimezone)
+	local days = daysFromCivil(year, month, day)
+	local jan0 = daysFromCivil(year, 1, 1) - 1
+	Astro.DayOfYear = days - jan0
+	Astro.JulianDayAtMidnight = days + 2440587.5
+	Astro.Year = year
+	local tz, isDaylight = easternOffsetHours(year, month, day)
+	if overrideTimezone then
+		tz = overrideTimezone
+	end
+	Astro.Timezone = tz
+	Astro.IsDaylightTime = isDaylight
+	Astro.YearsSince2000 = year + Astro.DayOfYear / 365 - 2000
+end
+
+local function refraction(elevationDegrees)
+	if elevationDegrees < -2 then
+		return elevationDegrees
+	end
+	local r = 1.02 / tan((elevationDegrees + 10.3 / (elevationDegrees + 5.11)) * DEG) / 60
+	return elevationDegrees + r * min(1, elevationDegrees + 2)
+end
+Astro.refraction = refraction
+
+function Astro.sunAt(hour)
+	local doy = Astro.DayOfYear
+	local tz = Astro.Timezone
+	local g = 2 * PI / 365 * (doy - 1 + (hour - 12) / 24)
+	local eq = 229.18 * (0.000075 + 0.001868 * cos(g) - 0.032077 * sin(g) - 0.014615 * cos(2 * g) - 0.040849 * sin(2 * g))
+	local dc = 0.006918 - 0.399912 * cos(g) + 0.070257 * sin(g) - 0.006758 * cos(2 * g) + 0.000907 * sin(2 * g) - 0.002697 * cos(3 * g) + 0.00148 * sin(3 * g)
+	local ha = ((hour * 60 + eq + 4 * LONGITUDE - 60 * tz) / 4 - 180) * DEG
+	local la = LATITUDE * DEG
+	local el = asin(sin(la) * sin(dc) + cos(la) * cos(dc) * cos(ha)) / DEG
+	local az = (atan2(sin(ha), cos(ha) * sin(la) - tan(dc) * cos(la)) / DEG + 180) % 360
+	return refraction(el), az
+end
+
+function Astro.sunDirection(hour)
+	local el, az = Astro.sunAt(hour)
+	local ce = cos(el * DEG)
+	return sin(az * DEG) * ce, sin(el * DEG), -cos(az * DEG) * ce, el, az
+end
+
+function Astro.siderealAngle(hour)
+	local jd = Astro.JulianDayAtMidnight + (hour - Astro.Timezone) / 24
+	return ((280.46061837 + 360.98564736629 * (jd - 2451545) + LONGITUDE) % 360 + 360) % 360
+end
+
+function Astro.moonAt(hour, siderealDegrees)
+	local jd = Astro.JulianDayAtMidnight + (hour - Astro.Timezone) / 24
+	local T = (jd - 2451545) / 36525
+	local function s(a, b)
+		return sin((a + b * T) * DEG)
+	end
+	local lo = (218.32 + 481267.881 * T + 6.29 * s(135, 477198.87) - 1.27 * s(259.3, -413335.36) + 0.66 * s(235.7, 890534.22) + 0.21 * s(269.9, 954397.74) - 0.19 * s(357.5, 35999.05) - 0.11 * s(186.5, 966404.03)) * DEG
+	local la = (5.13 * s(93.3, 483202.02) + 0.28 * s(228.2, 960400.89) - 0.28 * s(318.3, 6003.15) - 0.17 * s(217.6, -407332.21)) * DEG
+	local hp = 0.9508 + 0.0518 * cos((135 + 477198.87 * T) * DEG)
+	local e = (23.439 - 0.013 * T) * DEG
+	local X = cos(la) * cos(lo)
+	local Y = cos(la) * sin(lo)
+	local Z = sin(la)
+	local Yq = Y * cos(e) - Z * sin(e)
+	local Zq = Y * sin(e) + Z * cos(e)
+	local ra = atan2(Yq, X) / DEG
+	local dc = asin(Zq)
+	local H = (siderealDegrees - ra) * DEG
+	local cd = cos(dc)
+	local cl = cos(LATITUDE * DEG)
+	local sl = sin(LATITUDE * DEG)
+	local vx = -cd * sin(H)
+	local vy = cd * cos(H) * cl + Zq * sl
+	local vz = cd * cos(H) * sl - Zq * cl
+	local e0 = asin(vy) / DEG
+	local el = refraction(e0 - hp * cos(e0 * DEG))
+	local horizontal = sqrt(vx * vx + vz * vz)
+	if horizontal == 0 then horizontal = 1 end
+	local k = cos(el * DEG) / horizontal
+	local d = jd - 2451545
+	local ls = (280.46 + 0.9856474 * d + 1.915 * sin((357.528 + 0.9856003 * d) * DEG)) * DEG
+	local phaseAngle = 180 - acos(cos(la) * cos(lo - ls)) / DEG
+	return vx * k, sin(el * DEG), vz * k, el, phaseAngle
+end
+
+function Astro.moonIntensity(phaseAngle, moonElevation)
+	local a = phaseAngle
+	local magnitudeTerm = 0.026 * a + 4e-9 * a ^ 4
+	local horizonFade = min(1, max(0, (moonElevation + 1) / 3))
+	return 3e-3 * 10 ^ (-0.4 * magnitudeTerm) * horizonFade
+end
+
+function Astro.exposureTarget(sunElevation)
+	local a = min(1, max(0, (30 - sunElevation) / 30))
+	local b = min(1, max(0, -sunElevation / 12))
+	return math.log(0.3 * 2 ^ (1.8 * a ^ 1.3) * 10 ^ (b * 3), 2)
+end
+
+function Astro.humidityState(hour)
+	local rh = 0.70 + 0.17 * cos((hour - 5) / 12 * PI)
+	local hz = min(2.2, max(1, ((1 - rh) / 0.6) ^ -0.7))
+	local aerosol = 4e-5 * hz
+	return rh, aerosol
+end
+
+Astro.STAR_DATA = '6.752,-16.72,-1.46,0;14.261,19.18,-.05,12;18.616,38.78,.03,0;5.278,46,.08,8;5.242,-8.2,.13,0;7.655,5.22,.34,4;5.919,7.41,.45,18;19.846,8.87,.76,2;4.599,16.51,.86,15;16.49,-26.43,1.06,18;13.42,-11.16,.97,-2;7.755,28.03,1.14,10;22.961,-29.62,1.16,1;20.69,45.28,1.25,1;10.14,11.97,1.35,-1;7.577,31.89,1.58,0;17.56,-37.1,1.62,-2;5.419,6.35,1.64,-2;5.438,28.61,1.65,-1;5.604,-1.2,1.69,-2;5.679,-1.94,1.77,-2;12.9,55.96,1.77,0;11.062,61.75,1.79,10;3.405,49.86,1.8,5;7.14,-26.39,1.83,7;18.403,-34.38,1.85,0;13.792,49.31,1.86,-1;5.992,44.95,1.9,0;6.629,16.4,1.93,0;6.378,-17.96,1.98,-2;2.53,89.26,1.98,6;9.46,-8.66,1.98,14;2.12,23.46,2,11;.726,-17.99,2.04,10;13.399,54.93,2.04,2;18.921,-26.3,2.05,-2;.139,29.09,2.06,-1;5.796,-9.67,2.07,-2;17.582,12.56,2.07,2;14.845,74.16,2.08,15;11.818,14.57,2.14,1;3.136,40.96,2.1,0;2.065,42.33,2.1,12;.675,56.54,2.24,12;20.37,40.26,2.23,7;17.943,51.49,2.23,15;16.005,-22.62,2.32,-1;.153,59.15,2.27,4;5.533,-.3,2.23,-2;11.031,56.38,2.37,0;.945,60.72,2.47,0;11.897,53.69,2.44,0;1.43,60.24,2.68,1;12.257,57.03,3.31,1'
+
+local function mixColor(a, b, t)
+	t = min(1, max(0, t))
+	return a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t
+end
+
+function Astro.buildStars()
+	local stars = {}
+	local yearsSince2000 = Astro.YearsSince2000
+	for row in string.gmatch(Astro.STAR_DATA, "[^;]+") do
+		local fields = {}
+		for value in string.gmatch(row, "[^,]+") do
+			fields[#fields + 1] = tonumber(value)
+		end
+		local raHours, decDegrees, magnitude, bvTimesTen = fields[1], fields[2], fields[3], fields[4]
+		local a = raHours * 15 * DEG
+		local d = decDegrees * DEG
+		local bv = bvTimesTen / 10
+		local amplitude = 0.04 * 10 ^ (-0.4 * (magnitude - 1))
+		local r1, g1, b1 = mixColor({ 0.7, 0.8, 1 }, { 1, 0.97, 0.9 }, (bv + 0.1) / 0.7)
+		local r2, g2, b2 = mixColor({ r1, g1, b1 }, { 1, 0.55, 0.3 }, (bv - 0.6) / 1.2)
+		stars[#stars + 1] = {
+			raDegrees = raHours * 15 + yearsSince2000 / 3600 * (46.125 + 20.04 * sin(a) * tan(d)),
+			decDegrees = decDegrees + yearsSince2000 / 3600 * 20.04 * cos(a),
+			colorR = r2 * amplitude,
+			colorG = g2 * amplitude,
+			colorB = b2 * amplitude,
+			magnitude = magnitude,
+		}
+	end
+	Astro.Stars = stars
+	return stars
+end
+
+function Astro.starDirection(star, siderealDegrees)
+	local H = (siderealDegrees - star.raDegrees) * DEG
+	local dc = star.decDegrees * DEG
+	local cd, ch, sd = cos(dc), cos(H), sin(dc)
+	local cl = cos(LATITUDE * DEG)
+	local sl = sin(LATITUDE * DEG)
+	return -cd * sin(H), cd * ch * cl + sd * sl, cd * ch * sl - sd * cl
+end
+
+function Astro.formatClock(hour)
+	local h = floor(hour)
+	local m = floor((hour - h) * 60)
+	local suffix = h < 12 and "AM" or "PM"
+	local display = h % 12
+	if display == 0 then display = 12 end
+	return string.format("%d:%02d %s %s", display, m, suffix, Astro.Timezone == -4 and "EDT" or "EST")
+end
+
+return Astro
+end)()
+local Atmos = (function()
+local Atmos = {}
+
+local sqrt, exp, abs, floor, sin, cos, atan2, asin, acos, min, max = math.sqrt, math.exp, math.abs, math.floor, math.sin, math.cos, math.atan2, math.asin, math.acos, math.min, math.max
+local PI = math.pi
+
+local R = 6371e3
+local HA = 100e3
+local E0 = 20
+local MIE_G = 0.64
+local BR_R, BR_G, BR_B = 5.8e-6, 13.5e-6, 33.1e-6
+local BO_R, BO_G, BO_B = 0.65e-6, 1.881e-6, 0.085e-6
+local GLOW_R, GLOW_G, GLOW_B = 0.3 * 4e-5, 0.5 * 4e-5, 0.6 * 4e-5
+
+Atmos.R = R
+Atmos.HA = HA
+Atmos.E0 = E0
+Atmos.GLOW = { GLOW_R, GLOW_G, GLOW_B }
+
+local sunX, sunY, sunZ = 0, 1, 0
+local aerosol = 4e-5
+local cameraHeight = 1.7
+
+-- Multiple scattering table: psi per unit sun illuminance, indexed by altitude and local sun cosine
+local MS_ALTITUDES = Config.Realism.MultiScatterAltitudes
+local MS_COSINES = Config.Realism.MultiScatterCosines
+local MS_DIRECTIONS = Config.Realism.MultiScatterDirections
+local MS_STEPS = Config.Realism.MultiScatterSteps
+local msPsiR, msPsiG, msPsiB = {}, {}, {}
+local msStrength = 0
+
+function Atmos.configure(newSunX, newSunY, newSunZ, newAerosol, newCameraHeight)
+	sunX, sunY, sunZ = newSunX, newSunY, newSunZ
+	aerosol = newAerosol
+	cameraHeight = newCameraHeight
+end
+
+local function sunTransmittance(px, py, pz)
+	local b = px * sunX + py * sunY + pz * sunZ
+	local len = sqrt(px * px + py * py + pz * pz)
+	local c = (len - R) * (len + R)
+	if c > 0 and b < 0 and b * b > c then
+		return 0, 0, 0
+	end
+	local cA = (len - R - HA) * (len + R + HA)
+	local disc = b * b - cA
+	if disc < 0 then disc = 0 end
+	local tl = -b + sqrt(disc)
+	local dt = tl / 6
+	local odR, odG, odB = 0, 0, 0
+	local mieScaled = aerosol * 1.11
+	for i = 0, 5 do
+		local f = (i + 0.5) * dt
+		local qx, qy, qz = px + sunX * f, py + sunY * f, pz + sunZ * f
+		local a = sqrt(qx * qx + qy * qy + qz * qz) - R
+		local rd = exp(-a / 8e3)
+		local md = exp(-a / 1.5e3)
+		local oz = 1 - abs(a - 25e3) / 15e3
+		if oz < 0 then oz = 0 end
+		local mieTerm = mieScaled * md
+		odR = odR + (BR_R * rd + mieTerm + BO_R * oz) * dt
+		odG = odG + (BR_G * rd + mieTerm + BO_G * oz) * dt
+		odB = odB + (BR_B * rd + mieTerm + BO_B * oz) * dt
+	end
+	return exp(-odR), exp(-odG), exp(-odB)
+end
+Atmos.sunTransmittance = sunTransmittance
+
+-- Bilinear lookup of the multiple scattering table (altitude in metres, cosine of the local sun zenith angle)
+local function multiScatterAt(altitude, cosSun)
+	local x = sqrt(altitude / HA)
+	if x > 1 then x = 1 end
+	x = x * (MS_ALTITUDES - 1)
+	local i0 = floor(x)
+	if i0 > MS_ALTITUDES - 2 then i0 = MS_ALTITUDES - 2 end
+	local fa = x - i0
+	if cosSun > 1 then cosSun = 1 elseif cosSun < -1 then cosSun = -1 end
+	local s = sqrt(abs(cosSun))
+	if cosSun < 0 then s = -s end
+	local c = (s + 1) * 0.5 * (MS_COSINES - 1)
+	local j0 = floor(c)
+	if j0 > MS_COSINES - 2 then j0 = MS_COSINES - 2 end
+	local fc = c - j0
+	local k00 = i0 * MS_COSINES + j0 + 1
+	local k01 = k00 + 1
+	local k10 = k00 + MS_COSINES
+	local k11 = k10 + 1
+	local w00, w01, w10, w11 = (1 - fa) * (1 - fc), (1 - fa) * fc, fa * (1 - fc), fa * fc
+	return msPsiR[k00] * w00 + msPsiR[k01] * w01 + msPsiR[k10] * w10 + msPsiR[k11] * w11,
+		msPsiG[k00] * w00 + msPsiG[k01] * w01 + msPsiG[k10] * w10 + msPsiG[k11] * w11,
+		msPsiB[k00] * w00 + msPsiB[k01] * w01 + msPsiB[k10] * w10 + msPsiB[k11] * w11
+end
+
+local function scatter(dx, dy, dz, tmax, steps)
+	local h = cameraHeight
+	local oy = R + h
+	local b = oy * dy
+	local disc = b * b - (h - HA) * (2 * R + h + HA)
+	local tExit = -b + sqrt(disc)
+	if tExit < tmax then tmax = tExit end
+	local mu = dx * sunX + dy * sunY + dz * sunZ
+	local mu2 = mu * mu
+	local g2 = MIE_G * MIE_G
+	local pR = 3 / (16 * PI) * (1 + mu2)
+	local pM = 3 / (8 * PI) * (1 - g2) * (1 + mu2) / ((2 + g2) * (1 + g2 - 2 * MIE_G * mu) ^ 1.5)
+	local odR, odG, odB = 0, 0, 0
+	local sR, sG, sB = 0, 0, 0
+	local mieScaled = aerosol * 1.11
+	for i = 0, steps - 1 do
+		local f0 = i / steps
+		local f1 = (i + 1) / steps
+		local t0 = tmax * f0 * f0
+		local t1 = tmax * f1 * f1
+		local dt = t1 - t0
+		local tm = (t0 + t1) * 0.5
+		local px, py, pz = dx * tm, oy + dy * tm, dz * tm
+		local len = sqrt(px * px + py * py + pz * pz)
+		local a = len - R
+		if a < 0 then a = 0 end
+		local rd = exp(-a / 8e3)
+		local md = exp(-a / 1.5e3)
+		local oz = 1 - abs(a - 25e3) / 15e3
+		if oz < 0 then oz = 0 end
+		local mieTerm = mieScaled * md
+		local eR = (BR_R * rd + mieTerm + BO_R * oz) * dt
+		local eG = (BR_G * rd + mieTerm + BO_G * oz) * dt
+		local eB = (BR_B * rd + mieTerm + BO_B * oz) * dt
+		local trR = exp(-(odR + eR * 0.5))
+		local trG = exp(-(odG + eG * 0.5))
+		local trB = exp(-(odB + eB * 0.5))
+		odR, odG, odB = odR + eR, odG + eG, odB + eB
+		local mieDensity = aerosol * md
+		if msStrength > 0 then
+			local psiR, psiG, psiB = multiScatterAt(a, (px * sunX + py * sunY + pz * sunZ) / len)
+			sR = sR + trR * (BR_R * rd + mieDensity) * dt * psiR * msStrength
+			sG = sG + trG * (BR_G * rd + mieDensity) * dt * psiG * msStrength
+			sB = sB + trB * (BR_B * rd + mieDensity) * dt * psiB * msStrength
+		end
+		local stR, stG, stB = sunTransmittance(px, py, pz)
+		if stR + stG + stB > 0 then
+			sR = sR + stR * trR * (BR_R * rd * pR + mieDensity * pM) * dt
+			sG = sG + stG * trG * (BR_G * rd * pR + mieDensity * pM) * dt
+			sB = sB + stB * trB * (BR_B * rd * pR + mieDensity * pM) * dt
+		end
+	end
+	return sR * E0, sG * E0, sB * E0, exp(-odR), exp(-odG), exp(-odB)
+end
+Atmos.scatter = scatter
+
+local function aerialTransmittance(altitude, dy)
+	local d = dy
+	if d < 0.04 then d = 0.04 end
+	local rayleighColumn = 8e3 * (1 - exp(-altitude / 8e3))
+	local mieColumn = aerosol * 1.665e3 * (1 - exp(-altitude / 1.5e3))
+	return exp(-(BR_R * rayleighColumn + mieColumn) / d), exp(-(BR_G * rayleighColumn + mieColumn) / d), exp(-(BR_B * rayleighColumn + mieColumn) / d)
+end
+Atmos.aerialTransmittance = aerialTransmittance
+
+local function henyeyGreenstein(g, m)
+	return (1 - g * g) / (4 * PI * (1 + g * g - 2 * g * m) ^ 1.5)
+end
+Atmos.henyeyGreenstein = henyeyGreenstein
+
+local function fresnel(c, n)
+	local s = sqrt(max(1 - c * c, 0)) / n
+	local k = sqrt(max(1 - s * s, 0))
+	local rs = (c - n * k) / (c + n * k)
+	local rp = (n * c - k) / (n * c + k)
+	return 0.5 * (rs * rs + rp * rp)
+end
+Atmos.fresnel = fresnel
+
+function Atmos.aerosolValue()
+	return aerosol
+end
+
+function Atmos.wetness()
+	local t = (aerosol / 4e-5 - 1.7) / (2.15 - 1.7)
+	if t < 0 then t = 0 elseif t > 1 then t = 1 end
+	return t * t * (3 - 2 * t)
+end
+
+function Atmos.groundContext(moonX, moonY, moonZ, moonIntensity)
+	-- Cosine weighted hemisphere average of sky radiance = sky irradiance / pi (what a white surface in shade reflects)
+	local settings = Config.Realism
+	local rings, spokes = settings.AmbientRings, settings.AmbientSpokes
+	local skyR, skyG, skyB = 0, 0, 0
+	for ring = 0, rings - 1 do
+		local ringY = sqrt((ring + 0.5) / rings)
+		local ringHorizontal = sqrt(1 - ringY * ringY)
+		for spoke = 0, spokes - 1 do
+			local angle = (spoke + 0.5 * (ring % 2)) / spokes * 2 * PI
+			local r, g, b = scatter(ringHorizontal * cos(angle), ringY, ringHorizontal * sin(angle), 1e7, settings.AmbientSteps)
+			skyR, skyG, skyB = skyR + r, skyG + g, skyB + b
+		end
+	end
+	local sampleCount = rings * spokes
+	local context = {
+		ambientR = skyR / sampleCount + GLOW_R,
+		ambientG = skyG / sampleCount + GLOW_G,
+		ambientB = skyB / sampleCount + GLOW_B,
+		wet = Atmos.wetness(),
+	}
+	context.moonR, context.moonG, context.moonB = 0, 0, 0
+	if moonIntensity > 0 and moonY > 0 then
+		local tr, tg, tb = aerialTransmittance(1e5, moonY)
+		local moonTerm = moonIntensity * 0.1 * moonY
+		context.moonR, context.moonG, context.moonB = moonTerm * tr, moonTerm * tg, moonTerm * tb
+	end
+	return context
+end
+
+local GROUND_ALBEDO_R, GROUND_ALBEDO_G, GROUND_ALBEDO_B = 0.34 * 0.9 * 1.03 * 1.0, 0.33 * 0.9 * 1.03 * 1.0, 0.31 * 0.9 * 1.03 * 1.0
+
+function Atmos.groundRadiance(dx, dy, dz, context, reflectedR, reflectedG, reflectedB)
+	local h = cameraHeight
+	local t = h / -dy
+	local px, pz = dx * t, dz * t
+	local stR, stG, stB = sunTransmittance(px, R, pz)
+	local wet = context.wet
+	local nv = -dy
+	if nv < 0.01 then nv = 0.01 end
+	local nl = sunY
+	if nl < 0.01 then nl = 0.01 end
+	local hx, hy, hz = sunX - dx, sunY - dy, sunZ - dz
+	local hl = sqrt(hx * hx + hy * hy + hz * hz)
+	hx, hy, hz = hx / hl, hy / hl, hz / hl
+	local nh = hy
+	local a2 = (0.09 + (0.0144 - 0.09) * wet)
+	local ndh = -(dx * hx + dy * hy + dz * hz)
+	if ndh < 0.001 then ndh = 0.001 elseif ndh > 1 then ndh = 1 end
+	local dg = a2 / (PI * (nh * nh * (a2 - 1) + 1) ^ 2)
+	local ior = 1.5 + (1.33 - 1.5) * wet
+	local fr = fresnel(ndh, ior)
+	local specular = dg * fr * (2 * nl / (nl + sqrt(a2 + (1 - a2) * nl * nl))) * 0.5 / (nv + sqrt(a2 + (1 - a2) * nv * nv))
+	local fn = fresnel(nv, ior) * (0.35 + (0.85 - 0.35) * wet)
+	local sunUp = sunY
+	if sunUp < 0 then sunUp = 0 end
+	local gR = GROUND_ALBEDO_R * (E0 * stR * sunUp / PI + context.ambientR + context.moonR)
+	local gG = GROUND_ALBEDO_G * (E0 * stG * sunUp / PI + context.ambientG + context.moonG)
+	local gB = GROUND_ALBEDO_B * (E0 * stB * sunUp / PI + context.ambientB + context.moonB)
+	local sR, sG, sB, tR, tG, tB = scatter(dx, dy, dz, t, 24)
+	local wetFactor = 1 - 0.35 * wet
+	local oneMinusFn = 1 - fn
+	local r = sR + tR * (gR * oneMinusFn * wetFactor + (E0 * stR * specular * 0.4 + reflectedR * fn))
+	local g = sG + tG * (gG * oneMinusFn * wetFactor + (E0 * stG * specular * 0.4 + reflectedG * fn))
+	local b = sB + tB * (gB * oneMinusFn * wetFactor + (E0 * stB * specular * 0.4 + reflectedB * fn))
+	return r, g, b
+end
+
+-- Builds the multiple scattering table once at startup. Second order scattering is gathered over a sphere of
+-- directions with an isotropic phase function and summed as a geometric series, psi = L2 / (1 - f).
+function Atmos.buildMultiScatter()
+	local settings = Config.Realism
+	msStrength = settings.MultiScatter
+	if msStrength <= 0 then
+		return
+	end
+	local savedX, savedY, savedZ, savedAerosol = sunX, sunY, sunZ, aerosol
+	local referenceAerosol = settings.MultiScatterAerosol
+	aerosol = referenceAerosol
+	local mieExtinction = referenceAerosol * 1.11
+	local goldenAngle = 2.399963229728653
+	for ia = 0, MS_ALTITUDES - 1 do
+		local altitude = max(HA * (ia / (MS_ALTITUDES - 1)) ^ 2, 2)
+		local oy = R + altitude
+		for ic = 0, MS_COSINES - 1 do
+			local s = -1 + 2 * ic / (MS_COSINES - 1)
+			local mu = s * abs(s)
+			sunX, sunY, sunZ = sqrt(max(0, 1 - mu * mu)), mu, 0
+			local l2R, l2G, l2B = 0, 0, 0
+			local fR, fG, fB = 0, 0, 0
+			for id = 0, MS_DIRECTIONS - 1 do
+				local dy = 1 - 2 * (id + 0.5) / MS_DIRECTIONS
+				local ring = sqrt(1 - dy * dy)
+				local dx, dz = ring * cos(id * goldenAngle), ring * sin(id * goldenAngle)
+				local b = oy * dy
+				local tmax = 0
+				local hitsGround = false
+				local groundDisc = b * b - (oy * oy - R * R)
+				if groundDisc >= 0 then
+					local tGround = -b - sqrt(groundDisc)
+					if tGround > 0 then
+						tmax = tGround
+						hitsGround = true
+					end
+				end
+				if not hitsGround then
+					tmax = -b + sqrt(max(b * b - (oy * oy - (R + HA) * (R + HA)), 0))
+				end
+				local thR, thG, thB = 1, 1, 1
+				for step = 0, MS_STEPS - 1 do
+					local f0 = step / MS_STEPS
+					local f1 = (step + 1) / MS_STEPS
+					local t0 = tmax * f0 * f0
+					local t1 = tmax * f1 * f1
+					local dt = t1 - t0
+					local tm = (t0 + t1) * 0.5
+					local px, py, pz = dx * tm, oy + dy * tm, dz * tm
+					local a = sqrt(px * px + py * py + pz * pz) - R
+					if a < 0 then a = 0 end
+					local rd = exp(-a / 8e3)
+					local md = exp(-a / 1.5e3)
+					local oz = 1 - abs(a - 25e3) / 15e3
+					if oz < 0 then oz = 0 end
+					local mieScatter = referenceAerosol * md
+					local mieTerm = mieExtinction * md
+					local scR, scG, scB = BR_R * rd + mieScatter, BR_G * rd + mieScatter, BR_B * rd + mieScatter
+					local exR, exG, exB = BR_R * rd + mieTerm + BO_R * oz, BR_G * rd + mieTerm + BO_G * oz, BR_B * rd + mieTerm + BO_B * oz
+					local stR, stG, stB = sunTransmittance(px, py, pz)
+					local trR, trG, trB = exp(-exR * dt), exp(-exG * dt), exp(-exB * dt)
+					local segR, segG, segB = (1 - trR) / exR, (1 - trG) / exG, (1 - trB) / exB
+					l2R = l2R + thR * scR * stR * segR / (4 * PI)
+					l2G = l2G + thG * scG * stG * segG / (4 * PI)
+					l2B = l2B + thB * scB * stB * segB / (4 * PI)
+					fR = fR + thR * scR * segR
+					fG = fG + thG * scG * segG
+					fB = fB + thB * scB * segB
+					thR, thG, thB = thR * trR, thG * trG, thB * trB
+				end
+				if hitsGround then
+					local gx, gy, gz = dx * tmax, oy + dy * tmax, dz * tmax
+					local gl = sqrt(gx * gx + gy * gy + gz * gz)
+					local nl = (gx * sunX + gy * sunY + gz * sunZ) / gl
+					if nl > 0 then
+						local lift = (gl + 1) / gl
+						local gtR, gtG, gtB = sunTransmittance(gx * lift, gy * lift, gz * lift)
+						l2R = l2R + thR * GROUND_ALBEDO_R / PI * gtR * nl
+						l2G = l2G + thG * GROUND_ALBEDO_G / PI * gtG * nl
+						l2B = l2B + thB * GROUND_ALBEDO_B / PI * gtB * nl
+					end
+				end
+			end
+			local index = ia * MS_COSINES + ic + 1
+			msPsiR[index] = (l2R / MS_DIRECTIONS) / (1 - min(fR / MS_DIRECTIONS, 0.95))
+			msPsiG[index] = (l2G / MS_DIRECTIONS) / (1 - min(fG / MS_DIRECTIONS, 0.95))
+			msPsiB[index] = (l2B / MS_DIRECTIONS) / (1 - min(fB / MS_DIRECTIONS, 0.95))
+		end
+	end
+	sunX, sunY, sunZ, aerosol = savedX, savedY, savedZ, savedAerosol
+end
+
+function Atmos.moonSky(dx, dy, dz, moonX, moonY, moonZ, intensity)
+	if intensity <= 0 then
+		return 0, 0, 0
+	end
+	local mm = dx * moonX + dy * moonY + dz * moonZ
+	local tr, tg, tb = aerialTransmittance(1e5, moonY)
+	local mie = aerosol * 1.5e3 * henyeyGreenstein(0.7, mm)
+	local rayleighPhase = 3 / (16 * PI) * (1 + mm * mm)
+	local k = intensity / (dy + 0.15)
+	return k * tr * (BR_R * 8e3 * rayleighPhase + mie), k * tg * (BR_G * 8e3 * rayleighPhase + mie), k * tb * (BR_B * 8e3 * rayleighPhase + mie)
+end
+
+return Atmos
+end)()
+local Sky = (function()
+local Sky = {}
+
+local sqrt, exp, abs, floor, sin, cos, atan2, min, max = math.sqrt, math.exp, math.abs, math.floor, math.sin, math.cos, math.atan2, math.min, math.max
+local PI = math.pi
+local HALF_PI = PI / 2
+
+function Sky.newLut(elevationCount, azimuthCount)
+	return {
+		elevationCount = elevationCount,
+		azimuthCount = azimuthCount,
+		data = table.create(elevationCount * azimuthCount * 3, 0),
+		ready = false,
+	}
+end
+
+function Sky.beginBuild(lut, sunDirX, sunDirY, sunDirZ, aerosol, cameraHeight, moonX, moonY, moonZ, moonIntensity)
+	local horizontal = sqrt(max(0, 1 - sunDirY * sunDirY))
+	local state = {
+		lut = lut,
+		sunHorizontalX = sunDirX,
+		sunHorizontalZ = sunDirZ,
+		sunY = sunDirY,
+		rotatedSunX = horizontal,
+		aerosol = aerosol,
+		cameraHeight = cameraHeight,
+		moonX = moonX, moonY = moonY, moonZ = moonZ, moonIntensity = moonIntensity,
+		cursor = 0,
+		order = {},
+		total = lut.elevationCount * lut.azimuthCount,
+		finished = false,
+	}
+	local half = floor(lut.elevationCount / 2)
+	local count = 0
+	for iE = lut.elevationCount - 1, half, -1 do
+		for iA = 0, lut.azimuthCount - 1 do
+			count = count + 1
+			state.order[count] = iE * lut.azimuthCount + iA
+		end
+	end
+	for iE = half - 1, 0, -1 do
+		for iA = 0, lut.azimuthCount - 1 do
+			count = count + 1
+			state.order[count] = iE * lut.azimuthCount + iA
+		end
+	end
+	state.groundContextReady = false
+	return state
+end
+
+local function cellDirection(lut, iE, iA)
+	local s = -1 + 2 * iE / (lut.elevationCount - 1)
+	local elevation = HALF_PI * s * abs(s)
+	local dy = sin(elevation)
+	local ch = cos(elevation)
+	local v = iA / (lut.azimuthCount - 1)
+	local phi = PI * v * v
+	return ch * cos(phi), dy, ch * sin(phi)
+end
+
+function Sky.buildStep(state, Atmos, deadline)
+	local lut = state.lut
+	local data = state.data or lut.pendingData
+	if not state.pending then
+		state.pending = table.create(state.total * 3, 0)
+	end
+	local pending = state.pending
+	Atmos.configure(state.rotatedSunX, state.sunY, 0, state.aerosol, state.cameraHeight)
+	if not state.groundContextReady then
+		state.groundContext = Atmos.groundContext(state.moonX, state.moonY, state.moonZ, state.moonIntensity)
+		state.groundContextReady = true
+		local count = 48
+		local tableR, tableG, tableB = table.create(count, 1), table.create(count, 1), table.create(count, 1)
+		for i = 0, count - 1 do
+			local s = i / (count - 1)
+			local elevation = HALF_PI * s * s
+			local _, _, _, tr, tg, tb = Atmos.scatter(cos(elevation), sin(elevation), 0, 1e7, 16)
+			tableR[i + 1], tableG[i + 1], tableB[i + 1] = tr, tg, tb
+		end
+		state.transmittance = { count = count, r = tableR, g = tableG, b = tableB }
+		local sunTr, sunTg, sunTb = Atmos.sunTransmittance(0, Atmos.R + state.cameraHeight, 0)
+		state.sunAtGround = { sunTr, sunTg, sunTb }
+	end
+	local order = state.order
+	local cursor = state.cursor
+	local total = state.total
+	local azimuthCount = lut.azimuthCount
+	local elevationCount = lut.elevationCount
+	local groundContext = state.groundContext
+	local clock = os.clock
+	while cursor < total do
+		cursor = cursor + 1
+		local cellIndex = order[cursor]
+		local iE = floor(cellIndex / azimuthCount)
+		local iA = cellIndex - iE * azimuthCount
+		local dx, dy, dz = cellDirection(lut, iE, iA)
+		local r, g, b
+		if iE >= floor(elevationCount / 2) then
+			r, g, b = Atmos.scatter(dx, max(dy, 0), dz, 1e7, 24)
+		else
+			local mirrorIndex = ((elevationCount - 1 - iE) * azimuthCount + iA) * 3
+			local reflectedR, reflectedG, reflectedB = pending[mirrorIndex + 1], pending[mirrorIndex + 2], pending[mirrorIndex + 3]
+			r, g, b = Atmos.groundRadiance(dx, dy, dz, groundContext, reflectedR, reflectedG, reflectedB)
+		end
+		local base = cellIndex * 3
+		pending[base + 1] = r
+		pending[base + 2] = g
+		pending[base + 3] = b
+		if cursor % 16 == 0 and clock() >= deadline then
+			break
+		end
+	end
+	state.cursor = cursor
+	if cursor >= total then
+		lut.data, state.pending = pending, nil
+		lut.sunHorizontalX = state.sunHorizontalX
+		lut.sunHorizontalZ = state.sunHorizontalZ
+		lut.sunY = state.sunY
+		lut.groundContext = state.groundContext
+		lut.transmittance = state.transmittance
+		lut.sunAtGround = state.sunAtGround
+		lut.aerosol = state.aerosol
+		lut.cameraHeight = state.cameraHeight
+		lut.ready = true
+		state.finished = true
+	end
+	return state.finished
+end
+
+function Sky.sample(lut, dx, dy, dz)
+	local horizontal = sqrt(dx * dx + dz * dz)
+	local elevation = atan2(dy, horizontal)
+	local s = sqrt(abs(elevation) / HALF_PI)
+	if elevation < 0 then s = -s end
+	local sIndex = (s + 1) * 0.5 * (lut.elevationCount - 1)
+	local sunX, sunZ = lut.sunHorizontalX, lut.sunHorizontalZ
+	local dot = dx * sunX + dz * sunZ
+	local cross = dx * sunZ - dz * sunX
+	local phi = atan2(abs(cross), dot)
+	local v = sqrt(phi / PI)
+	local aIndex = v * (lut.azimuthCount - 1)
+	local e0 = floor(sIndex)
+	local a0 = floor(aIndex)
+	if e0 >= lut.elevationCount - 1 then e0 = lut.elevationCount - 2 end
+	if a0 >= lut.azimuthCount - 1 then a0 = lut.azimuthCount - 2 end
+	local fe = sIndex - e0
+	local fa = aIndex - a0
+	local data = lut.data
+	local stride = lut.azimuthCount
+	local i00 = (e0 * stride + a0) * 3
+	local i01 = i00 + 3
+	local i10 = i00 + stride * 3
+	local i11 = i10 + 3
+	local w00 = (1 - fe) * (1 - fa)
+	local w01 = (1 - fe) * fa
+	local w10 = fe * (1 - fa)
+	local w11 = fe * fa
+	return data[i00 + 1] * w00 + data[i01 + 1] * w01 + data[i10 + 1] * w10 + data[i11 + 1] * w11,
+		data[i00 + 2] * w00 + data[i01 + 2] * w01 + data[i10 + 2] * w10 + data[i11 + 2] * w11,
+		data[i00 + 3] * w00 + data[i01 + 3] * w01 + data[i10 + 3] * w10 + data[i11 + 3] * w11
+end
+
+function Sky.transmittanceAt(lut, dy)
+	local info = lut.transmittance
+	if dy < 0 then dy = 0 elseif dy > 1 then dy = 1 end
+	local elevation = math.asin(dy)
+	local s = sqrt(elevation / HALF_PI)
+	local f = s * (info.count - 1)
+	local i0 = floor(f)
+	if i0 >= info.count - 1 then i0 = info.count - 2 end
+	local t = f - i0
+	local a, b, c = info.r, info.g, info.b
+	return a[i0 + 1] + (a[i0 + 2] - a[i0 + 1]) * t, b[i0 + 1] + (b[i0 + 2] - b[i0 + 1]) * t, c[i0 + 1] + (c[i0 + 2] - c[i0 + 1]) * t
+end
+
+return Sky
+end)()
+local Render = (function()
+local Render = {}
+
+local sqrt, exp, abs, floor, sin, cos, atan2, acos, min, max = math.sqrt, math.exp, math.abs, math.floor, math.sin, math.cos, math.atan2, math.acos, math.min, math.max
+local PI = math.pi
+
+Render.Faces = {
+	{ name = "PositiveX", nx = 1, ny = 0, nz = 0, ux = 0, uy = 1, uz = 0 },
+	{ name = "NegativeX", nx = -1, ny = 0, nz = 0, ux = 0, uy = 1, uz = 0 },
+	{ name = "PositiveZ", nx = 0, ny = 0, nz = 1, ux = 0, uy = 1, uz = 0 },
+	{ name = "NegativeZ", nx = 0, ny = 0, nz = -1, ux = 0, uy = 1, uz = 0 },
+	{ name = "PositiveY", nx = 0, ny = 1, nz = 0, ux = 0, uy = 0, uz = -1 },
+	{ name = "NegativeY", nx = 0, ny = -1, nz = 0, ux = 0, uy = 0, uz = 1 },
+}
+
+for _, face in ipairs(Render.Faces) do
+	face.rx = face.ny * face.uz - face.nz * face.uy
+	face.ry = face.nz * face.ux - face.nx * face.uz
+	face.rz = face.nx * face.uy - face.ny * face.ux
+end
+
+local function ditherHash(x, y)
+	local px = x * 123.34
+	local py = y * 456.21
+	px = px - floor(px)
+	py = py - floor(py)
+	local d = px * (px + 45.32) + py * (py + 45.32)
+	px = px + d
+	py = py + d
+	local v = px * py
+	return v - floor(v)
+end
+
+function Render.renderFaceRows(face, size, pixels, rowStart, rowEnd, frame)
+	local lut = frame.lut
+	local Sky = frame.Sky
+	local Core = frame.Core
+	local exposeToDisplay = Core.exposeToDisplay
+	local sample = Sky.sample
+	local nx, ny, nz = face.nx, face.ny, face.nz
+	local ux, uy, uz = face.ux, face.uy, face.uz
+	local rx, ry, rz = face.rx, face.ry, face.rz
+	local exposure = frame.exposure
+	local glowR, glowG, glowB = frame.glowR, frame.glowG, frame.glowB
+	local moonX, moonY, moonZ, moonIntensity = frame.moonX, frame.moonY, frame.moonZ, frame.moonIntensity
+	local moonSky = frame.moonSky
+	local ditherSeedA, ditherSeedB = frame.ditherSeedA, frame.ditherSeedB
+	local grain = frame.nightGrain
+	local invSize2 = 2 / size
+	for py = rowStart, rowEnd do
+		local v = 1 - (py + 0.5) * invSize2
+		local baseX = nx + ux * v
+		local baseY = ny + uy * v
+		local baseZ = nz + uz * v
+		local index = (py * size) * 4
+		for px = 0, size - 1 do
+			local u = (px + 0.5) * invSize2 - 1
+			local dx = baseX + rx * u
+			local dy = baseY + ry * u
+			local dz = baseZ + rz * u
+			local inv = 1 / sqrt(dx * dx + dy * dy + dz * dz)
+			dx, dy, dz = dx * inv, dy * inv, dz * inv
+			local r, g, b = sample(lut, dx, dy, dz)
+			if dy > 0 and moonIntensity > 0 then
+				local mr, mg, mb = moonSky(dx, dy, dz, moonX, moonY, moonZ, moonIntensity)
+				r, g, b = r + mr, g + mg, b + mb
+			end
+			local dr, dg, db, sk = exposeToDisplay(r + glowR, g + glowG, b + glowB, exposure)
+			local amplitude = (1 + 7 * sk * grain) / 255
+			local noise = (ditherHash(px + ditherSeedA, py + ditherSeedB) + ditherHash(py + ditherSeedB, px + ditherSeedA) - 1) * amplitude
+			local cr = floor((dr + noise) * 255 + 0.5)
+			local cg = floor((dg + noise) * 255 + 0.5)
+			local cb = floor((db + noise) * 255 + 0.5)
+			if cr < 0 then cr = 0 elseif cr > 255 then cr = 255 end
+			if cg < 0 then cg = 0 elseif cg > 255 then cg = 255 end
+			if cb < 0 then cb = 0 elseif cb > 255 then cb = 255 end
+			buffer.writeu8(pixels, index, cr)
+			buffer.writeu8(pixels, index + 1, cg)
+			buffer.writeu8(pixels, index + 2, cb)
+			buffer.writeu8(pixels, index + 3, 255)
+			index = index + 4
+		end
+	end
+end
+
+return Render
+end)()
+local Sprites = (function()
+local Sprites = {}
+
+local sqrt, exp, abs, floor, sin, cos, atan2, asin, acos, min, max, tan, atan = math.sqrt, math.exp, math.abs, math.floor, math.sin, math.cos, math.atan2, math.asin, math.acos, math.min, math.max, math.tan, math.atan
+local PI = math.pi
+
+local function smoothstep(e0, e1, x)
+	local t = (x - e0) / (e1 - e0)
+	if t < 0 then t = 0 elseif t > 1 then t = 1 end
+	return t * t * (3 - 2 * t)
+end
+
+local function spriteBasis(dirX, dirY, dirZ)
+	local ux, uy, uz = 0, 1, 0
+	local along = uy * dirY
+	ux, uy, uz = ux - dirX * along, uy - dirY * along, uz - dirZ * along
+	local len = sqrt(ux * ux + uy * uy + uz * uz)
+	if len < 1e-4 then
+		ux, uy, uz = 0, 0, -1
+		len = 1
+	end
+	ux, uy, uz = ux / len, uy / len, uz / len
+	local rx = dirY * uz - dirZ * uy
+	local ry = dirZ * ux - dirX * uz
+	local rz = dirX * uy - dirY * ux
+	return rx, ry, rz, ux, uy, uz
+end
+Sprites.spriteBasis = spriteBasis
+
+
+function Sprites.makeBaseGrid(dirX, dirY, dirZ, halfAngleDegrees, count, sampleFn)
+	local tanHalf = tan(math.rad(halfAngleDegrees))
+	local rx, ry, rz, ux, uy, uz = spriteBasis(dirX, dirY, dirZ)
+	local grid = { count = count, r = table.create(count * count, 0), g = table.create(count * count, 0), b = table.create(count * count, 0) }
+	for gy = 0, count - 1 do
+		local ay = (1 - gy / (count - 1) * 2) * tanHalf
+		for gx = 0, count - 1 do
+			local ax = (gx / (count - 1) * 2 - 1) * tanHalf
+			local dx, dy, dz = dirX + rx * ax + ux * ay, dirY + ry * ax + uy * ay, dirZ + rz * ax + uz * ay
+			local inv = 1 / sqrt(dx * dx + dy * dy + dz * dz)
+			local r, g, b = sampleFn(dx * inv, dy * inv, dz * inv)
+			local i = gy * count + gx + 1
+			grid.r[i], grid.g[i], grid.b[i] = r, g, b
+		end
+	end
+	return grid
+end
+
+local function gridValue(grid, px, py, size)
+	local count = grid.count
+	local gx = (px + 0.5) / size * (count - 1)
+	local gy = (py + 0.5) / size * (count - 1)
+	local x0, y0 = floor(gx), floor(gy)
+	if x0 > count - 2 then x0 = count - 2 end
+	if y0 > count - 2 then y0 = count - 2 end
+	local fx, fy = gx - x0, gy - y0
+	local i00 = y0 * count + x0 + 1
+	local i10 = i00 + 1
+	local i01 = i00 + count
+	local i11 = i01 + 1
+	local w00, w10, w01, w11 = (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy
+	local r, g, b = grid.r, grid.g, grid.b
+	return r[i00] * w00 + r[i10] * w10 + r[i01] * w01 + r[i11] * w11,
+		g[i00] * w00 + g[i10] * w10 + g[i01] * w01 + g[i11] * w11,
+		b[i00] * w00 + b[i10] * w10 + b[i01] * w01 + b[i11] * w11
+end
+
+local function writePixel(pixels, size, px, py, r, g, b, a)
+	local index = (py * size + px) * 4
+	buffer.writeu8(pixels, index, r)
+	buffer.writeu8(pixels, index + 1, g)
+	buffer.writeu8(pixels, index + 2, b)
+	buffer.writeu8(pixels, index + 3, a)
+end
+
+local function toByte(x)
+	local v = floor(x * 255 + 0.5)
+	if v < 0 then return 0 elseif v > 255 then return 255 end
+	return v
+end
+
+function Sprites.renderSun(pixels, size, halfAngleDegrees, sun, baseGrid, transR, transG, transB, exposure, Core, E0, rowStart, rowEnd)
+	local tanHalf = tan(math.rad(halfAngleDegrees))
+	local sx, sy, sz = sun.x, sun.y, sun.z
+	local rx, ry, rz, ux, uy, uz = spriteBasis(sx, sy, sz)
+	local thetaSun = 0.00465
+	local squash = 1 - 0.15 * exp(-max(asin(max(-1, min(1, sy))), 0) * 23)
+	local luR, luG, luB = 0.45, 0.6, 0.76
+	local invDenomR, invDenomG, invDenomB = 1 / (1 - luR / 3), 1 / (1 - luG / 3), 1 / (1 - luB / 3)
+	local exposeToDisplay = Core.exposeToDisplay
+	for py = rowStart, rowEnd do
+		local ay = (1 - (py + 0.5) / size * 2) * tanHalf
+		for px = 0, size - 1 do
+			local ax = ((px + 0.5) / size * 2 - 1) * tanHalf
+			local dx, dy, dz = sx + rx * ax + ux * ay, sy + ry * ax + uy * ay, sz + rz * ax + uz * ay
+			local inv = 1 / sqrt(dx * dx + dy * dy + dz * dz)
+			dx, dy, dz = dx * inv, dy * inv, dz * inv
+			local qx, qy, qz = dx - sx, dy - sy, dz - sz
+			local chord = sqrt(qx * qx + qy * qy + qz * qz)
+			local theta = 2 * asin(min(1, chord * 0.5))
+			local horizontalSq = qx * qx + qz * qz
+			local verticalScaled = qy / squash
+			local te = sqrt(horizontalSq + verticalScaled * verticalScaled)
+			local r, g, b = gridValue(baseGrid, px, py, size)
+			if te < thetaSun then
+				local m = sqrt(1 - (te / thetaSun) * (te / thetaSun))
+				r = r + 12.8 * (1 - luR * (1 - m)) * invDenomR * transR
+				g = g + 12.8 * (1 - luG * (1 - m)) * invDenomG * transG
+				b = b + 12.8 * (1 - luB * (1 - m)) * invDenomB * transB
+			end
+			local glare = E0 * 1.2e-6 / (theta * theta + 6e-5)
+			r, g, b = r + glare * transR, g + glare * transG, b + glare * transB
+			local dr, dg, db = exposeToDisplay(r, g, b, exposure)
+			local radius = sqrt(ax * ax + ay * ay) / tanHalf
+			local alpha = 1 - smoothstep(0.72, 1, radius)
+			if dy < 0 then alpha = 0 end
+			writePixel(pixels, size, px, py, toByte(dr), toByte(dg), toByte(db), toByte(alpha))
+		end
+	end
+end
+
+local MARIA = {
+	{ -0.3, 0.45, 0.3 }, { 0.22, 0.5, 0.2 }, { 0.4, 0.12, 0.24 }, { 0.72, 0.3, 0.13 },
+	{ 0.66, -0.1, 0.16 }, { -0.72, 0.05, 0.34 }, { -0.28, -0.4, 0.2 }, { -0.58, -0.45, 0.12 },
+}
+
+function Sprites.renderMoon(pixels, size, halfAngleDegrees, moon, sun, baseGrid, moonTransR, moonTransG, moonTransB, exposure, Core, noise, observerLatitudeDegrees, rowStart, rowEnd)
+	local tanHalf = tan(math.rad(halfAngleDegrees))
+	local mx, my, mz = moon.x, moon.y, moon.z
+	local rx, ry, rz, ux, uy, uz = spriteBasis(mx, my, mz)
+	local latitude = math.rad(observerLatitudeDegrees)
+	local pnx, pny, pnz = 0, sin(latitude), -cos(latitude)
+	local pDot = pnx * mx + pny * my + pnz * mz
+	local umx, umy, umz = pnx - mx * pDot, pny - my * pDot, pnz - mz * pDot
+	local umLen = sqrt(umx * umx + umy * umy + umz * umz)
+	umx, umy, umz = umx / umLen, umy / umLen, umz / umLen
+	local rmx, rmy, rmz = my * umz - mz * umy, mz * umx - mx * umz, mx * umy - my * umx
+	local limbLight = math.min(0.3, 0.6 / exposure)
+	local glareGate = smoothstep(0.5, 30, exposure)
+	local exposeToDisplay = Core.exposeToDisplay
+	for py = rowStart, rowEnd do
+		local ay = (1 - (py + 0.5) / size * 2) * tanHalf
+		for px = 0, size - 1 do
+			local ax = ((px + 0.5) / size * 2 - 1) * tanHalf
+			local dx, dy, dz = mx + rx * ax + ux * ay, my + ry * ax + uy * ay, mz + rz * ax + uz * ay
+			local inv = 1 / sqrt(dx * dx + dy * dy + dz * dz)
+			dx, dy, dz = dx * inv, dy * inv, dz * inv
+			local ex, ey, ez = dx - mx, dy - my, dz - mz
+			local qx = (ex * rmx + ey * rmy + ez * rmz) / 0.0046
+			local qy = (ex * umx + ey * umy + ez * umz) / 0.0046
+			local r2 = qx * qx + qy * qy
+			local chord = sqrt(ex * ex + ey * ey + ez * ez)
+			local thetaMoon = 2 * asin(min(1, chord * 0.5))
+			local r, g, b = gridValue(baseGrid, px, py, size)
+			if r2 < 1.2 then
+				local zz = sqrt(max(1 - r2, 0))
+				local nnx = qx * rmx + qy * umx - mx * zz
+				local nny = qx * rmy + qy * umy - my * zz
+				local nnz = qx * rmz + qy * umz - mz * zz
+				local nl = 1 / sqrt(nnx * nnx + nny * nny + nnz * nnz)
+				nnx, nny, nnz = nnx * nl, nny * nl, nnz * nl
+				local maria = 0
+				for i = 1, 8 do
+					local m = MARIA[i]
+					local ddx, ddy = qx - m[1], qy - m[2]
+					maria = maria + exp(-(ddx * ddx + ddy * ddy) / (m[3] * m[3]))
+				end
+				local lit = 0.02 + (1 - 0.02) * smoothstep(-0.03, 0.1, nnx * sun.x + nny * sun.y + nnz * sun.z)
+				local mal = (0.95 + (0.5 - 0.95) * min(maria, 1)) * (0.9 + 0.2 * noise(qx * 9 + 3, qy * 9 + 3))
+				local edge = (1 - sqrt(r2)) * 4
+				if edge < 0 then edge = 0 elseif edge > 1 then edge = 1 end
+				local k = limbLight * mal * lit * edge
+				r, g, b = r + k * moonTransR, g + k * moonTransG, b + k * moonTransB
+			end
+			local glare = limbLight * 2e-5 / (thetaMoon * thetaMoon + 6e-5) * glareGate
+			r, g, b = r + glare * moonTransR, g + glare * moonTransG, b + glare * moonTransB
+			local dr, dg, db = exposeToDisplay(r, g, b, exposure)
+			local radius = sqrt(ax * ax + ay * ay) / tanHalf
+			local alpha = 1 - smoothstep(0.72, 1, radius)
+			if dy < 0 then alpha = 0 end
+			writePixel(pixels, size, px, py, toByte(dr), toByte(dg), toByte(db), toByte(alpha))
+		end
+	end
+end
+
+function Sprites.renderHalo(pixels, size, halfAngleDegrees, sun, referenceSky, haloTransR, haloTransG, haloTransB, strength, exposure, Core, E0, rowStart, rowEnd)
+	local tanHalf = tan(math.rad(halfAngleDegrees))
+	local sx, sy, sz = sun.x, sun.y, sun.z
+	local rx, ry, rz, ux, uy, uz = spriteBasis(sx, sy, sz)
+	local exposeToDisplay = Core.exposeToDisplay
+	local baseR, baseG, baseB = exposeToDisplay(referenceSky[1], referenceSky[2], referenceSky[3], exposure)
+	local innerR, innerG, innerB = 0.372, 0.3825, 0.393
+	for py = rowStart, rowEnd do
+		local ay = (1 - (py + 0.5) / size * 2) * tanHalf
+		for px = 0, size - 1 do
+			local ax = ((px + 0.5) / size * 2 - 1) * tanHalf
+			local theta = atan(sqrt(ax * ax + ay * ay))
+			if abs(theta - 0.382) > 0.045 then
+				writePixel(pixels, size, px, py, 0, 0, 0, 0)
+				continue
+			end
+			local hzR = (theta - innerR) / 0.0085
+			local hzG = (theta - innerG) / 0.0085
+			local hzB = (theta - innerB) / 0.0085
+			local hlR, hlG, hlB = exp(-hzR * hzR), exp(-hzG * hzG), exp(-hzB * hzB)
+			local peak = max(hlR, hlG, hlB)
+			if peak < 0.004 then
+				writePixel(pixels, size, px, py, 0, 0, 0, 0)
+			else
+				local addR = E0 * haloTransR * hlR * 0.06 * strength
+				local addG = E0 * haloTransG * hlG * 0.06 * strength
+				local addB = E0 * haloTransB * hlB * 0.06 * strength
+				local d1R, d1G, d1B = exposeToDisplay(referenceSky[1] + addR, referenceSky[2] + addG, referenceSky[3] + addB, exposure)
+				local aR = (d1R - baseR) / max(1 - baseR, 0.02)
+				local aG = (d1G - baseG) / max(1 - baseG, 0.02)
+				local aB = (d1B - baseB) / max(1 - baseB, 0.02)
+				local alpha = max(aR, aG, aB)
+				if alpha > 1 then alpha = 1 end
+				if alpha <= 0.002 then
+					writePixel(pixels, size, px, py, 0, 0, 0, 0)
+				else
+					local cR = (d1R - baseR * (1 - alpha)) / alpha
+					local cG = (d1G - baseG * (1 - alpha)) / alpha
+					local cB = (d1B - baseB * (1 - alpha)) / alpha
+					writePixel(pixels, size, px, py, toByte(cR), toByte(cG), toByte(cB), toByte(alpha))
+				end
+			end
+		end
+	end
+end
+
+
+function Sprites.buildProceduralStars(hash2)
+	local stars = {}
+	local scale = 1 / 114.59
+	for cx = -360, 359 do
+		for cy = -180, 179 do
+			local h = hash2(cx, cy)
+			if h >= 0.992 then
+				local fx = 0.2 + 0.6 * (h * 91.7 - floor(h * 91.7))
+				local fy = 0.2 + 0.6 * (h * 277.3 - floor(h * 277.3))
+				local lon = (cx + fx) * scale
+				local lat = (cy + fy) * scale
+				local tintMix = h * 733.7 - floor(h * 733.7)
+				local brightness = h * 533.1 - floor(h * 533.1)
+				local amplitude = brightness ^ 9 * 0.04 * 0.5
+				local cl = cos(lat)
+				stars[#stars + 1] = {
+					qx = cl * cos(lon),
+					qy = sin(lat),
+					qz = cl * sin(lon),
+					r = (1 + (0.72 - 1) * tintMix) * amplitude,
+					g = (0.82 + (0.82 - 0.82) * tintMix) * amplitude,
+					b = (0.66 + (1 - 0.66) * tintMix) * amplitude,
+				}
+			end
+		end
+	end
+	return stars
+end
+
+local function splat(accumulator, touched, faces, size, dx, dy, dz, r, g, b)
+	local ax, ay, az = abs(dx), abs(dy), abs(dz)
+	local faceIndex
+	if ax >= ay and ax >= az then
+		faceIndex = dx > 0 and 1 or 2
+	elseif az >= ay then
+		faceIndex = dz > 0 and 3 or 4
+	else
+		faceIndex = dy > 0 and 5 or 6
+	end
+	local face = faces[faceIndex]
+	local along = dx * face.nx + dy * face.ny + dz * face.nz
+	local u = (dx * face.rx + dy * face.ry + dz * face.rz) / along
+	local v = (dx * face.ux + dy * face.uy + dz * face.uz) / along
+	local fx = (u + 1) * 0.5 * size - 0.5
+	local fy = (1 - v) * 0.5 * size - 0.5
+	local x0, y0 = floor(fx), floor(fy)
+	local tx, ty = fx - x0, fy - y0
+	local faceOffset = (faceIndex - 1) * size * size
+	for oy = 0, 1 do
+		local py = y0 + oy
+		if py >= 0 and py < size then
+			local wy = oy == 0 and (1 - ty) or ty
+			for ox = 0, 1 do
+				local px = x0 + ox
+				if px >= 0 and px < size then
+					local w = wy * (ox == 0 and (1 - tx) or tx)
+					local key = faceOffset + py * size + px
+					local entry = accumulator[key]
+					if not entry then
+						entry = { 0, 0, 0 }
+						accumulator[key] = entry
+						touched[#touched + 1] = key
+					end
+					entry[1] = entry[1] + r * w
+					entry[2] = entry[2] + g * w
+					entry[3] = entry[3] + b * w
+				end
+			end
+		end
+	end
+end
+
+function Sprites.bakeStars(context)
+	local faces = context.faces
+	local size = context.size
+	local buffers = context.buffers
+	local previous = context.previousKeys
+	if previous then
+		for i = 1, #previous do
+			local key = previous[i]
+			local faceIndex = floor(key / (size * size)) + 1
+			local local_ = key - (faceIndex - 1) * size * size
+			local index = local_ * 4
+			local pixels = buffers[faceIndex]
+			buffer.writeu32(pixels, index, 0)
+		end
+	end
+	local accumulator = {}
+	local touched = {}
+	local siderealCos, siderealSin = context.siderealCos, context.siderealSin
+	local cf, sf = context.latitudeCos, context.latitudeSin
+	local transmittanceAt = context.transmittanceAt
+	local procedural = context.procedural
+	for i = 1, #procedural do
+		local star = procedural[i]
+		local qx, qy, qz = star.qx, star.qy, star.qz
+		local dx = -siderealSin * qx + siderealCos * qz
+		local dy = siderealCos * cf * qx + sf * qy + siderealSin * cf * qz
+		local dz = siderealCos * sf * qx - cf * qy + siderealSin * sf * qz
+		if dy > 0.004 then
+			local tr, tg, tb = transmittanceAt(dy)
+			splat(accumulator, touched, faces, size, dx, dy, dz, star.r * tr, star.g * tg, star.b * tb)
+		end
+	end
+	local catalog = context.catalog
+	for i = 1, #catalog do
+		local entry = catalog[i]
+		if entry.dy > 0.004 then
+			local tr, tg, tb = transmittanceAt(entry.dy)
+			splat(accumulator, touched, faces, size, entry.dx, entry.dy, entry.dz, entry.star.colorR * tr, entry.star.colorG * tg, entry.star.colorB * tb)
+		end
+	end
+	local exposeToDisplay = context.exposeToDisplay
+	local exposure = context.exposure
+	local skyR, skyG, skyB = context.skyR, context.skyG, context.skyB
+	local baseR, baseG, baseB = exposeToDisplay(skyR, skyG, skyB, exposure)
+	local written = table.create(#touched)
+	for i = 1, #touched do
+		local key = touched[i]
+		local entry = accumulator[key]
+		local d1R, d1G, d1B = exposeToDisplay(skyR + entry[1], skyG + entry[2], skyB + entry[3], exposure)
+		local aR = (d1R - baseR) / max(1 - baseR, 0.02)
+		local aG = (d1G - baseG) / max(1 - baseG, 0.02)
+		local aB = (d1B - baseB) / max(1 - baseB, 0.02)
+		local alpha = max(aR, aG, aB)
+		if alpha > 0.004 then
+			if alpha > 1 then alpha = 1 end
+			local faceIndex = floor(key / (size * size)) + 1
+			local local_ = key - (faceIndex - 1) * size * size
+			local index = local_ * 4
+			local pixels = buffers[faceIndex]
+			local cR = (d1R - baseR * (1 - alpha)) / alpha
+			local cG = (d1G - baseG * (1 - alpha)) / alpha
+			local cB = (d1B - baseB * (1 - alpha)) / alpha
+			buffer.writeu8(pixels, index, toByte(cR))
+			buffer.writeu8(pixels, index + 1, toByte(cG))
+			buffer.writeu8(pixels, index + 2, toByte(cB))
+			buffer.writeu8(pixels, index + 3, toByte(alpha))
+			written[#written + 1] = key
+		end
+	end
+	context.previousKeys = written
+	return #written
+end
+
+return Sprites
+end)()
+local ImageFactory = {}
+
+function ImageFactory.create(width, height)
+	local ok, image = pcall(function()
+		return AssetService:CreateEditableImage({ Size = Vector2.new(width, height) })
+	end)
+	if not ok or not image then
+		ok, image = pcall(function()
+			local created = (Instance.new :: any)("EditableImage")
+			created.Size = Vector2.new(width, height)
+			return created
+		end)
+	end
+	if ok and image then
+		Cleanup.add(function()
+			pcall(function()
+				image:Destroy()
+			end)
+		end)
+		return image
+	end
+	return nil
+end
+
+ImageFactory.warned = false
+
+function ImageFactory.write(image, width, height, pixels)
+	local ok, err = pcall(function()
+		image:WritePixelsBuffer(Vector2.zero, Vector2.new(width, height), pixels)
+	end)
+	if not ok and not ImageFactory.warned then
+		ImageFactory.warned = true
+		notify("EditableImage write failed: " .. tostring(err))
+	end
+	return ok
+end
+
+function ImageFactory.content(image)
+	return Content.fromObject(image)
+end
+
+local Dome = {}
+
+local function createSurfaceGui(part, canvasPixels)
+	local gui = Instance.new("SurfaceGui")
+	gui.Name = "Canvas"
+	gui.Face = Enum.NormalId.Front
+	gui.SizingMode = Enum.SurfaceGuiSizingMode.FixedSize
+	gui.CanvasSize = Vector2.new(canvasPixels, canvasPixels)
+	gui.LightInfluence = 0
+	gui.Brightness = 1
+	gui.AlwaysOnTop = false
+	gui.ClipsDescendants = true
+	gui.MaxDistance = 100000
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Adornee = part
+	gui.Parent = part
+	return gui
+end
+
+local function createImageLabel(parent, image, zIndex)
+	local label = Instance.new("ImageLabel")
+	label.BackgroundTransparency = 1
+	label.BorderSizePixel = 0
+	label.Size = UDim2.fromScale(1, 1)
+	label.ZIndex = zIndex
+	label.ScaleType = Enum.ScaleType.Stretch
+	label.ResampleMode = Enum.ResamplerMode.Default
+	local assigned, assignError = pcall(function()
+		label.ImageContent = ImageFactory.content(image)
+	end)
+	if not assigned then
+		error("ImageContent is not supported on this client: " .. tostring(assignError))
+	end
+	label.Parent = parent
+	return label
+end
+
+function Dome.build(faces, faceImages, faceSize, starImages, starSize)
+	local half = Config.Sky.HalfSize
+	local overlap = Config.Sky.TileOverlap
+	local thickness = Config.Sky.CubeThickness
+	local tilesPerSide = math.max(1, math.ceil(2 * half / (2048 - overlap)))
+	local tileSpan = 2 * half / tilesPerSide
+	local partWidth = tileSpan + overlap
+	local folder = track(Instance.new("Folder"))
+	folder.Name = "GeorgiaSky"
+	folder.Parent = Workspace
+	local model = Instance.new("Model")
+	model.Name = "SkyDome"
+	model.Parent = folder
+	local dome = { folder = folder, model = model, starLabels = {}, skyLabels = {}, tilesPerSide = tilesPerSide, tileSpan = tileSpan }
+	local starTilePixels = starImages[1] and (starSize / tilesPerSide) or 0
+	local skyTilePixels = faceSize / tilesPerSide
+	local canvasPixels = math.max(64, math.ceil(math.max(starTilePixels, skyTilePixels)))
+	for faceIndex, face in ipairs(faces) do
+		local normal = Vector3.new(face.nx, face.ny, face.nz)
+		local upVector = Vector3.new(face.ux, face.uy, face.uz)
+		local rightVector = Vector3.new(face.rx, face.ry, face.rz)
+		for ty = 0, tilesPerSide - 1 do
+			for tx = 0, tilesPerSide - 1 do
+				local center = normal * half + rightVector * (-half + (tx + 0.5) * tileSpan) + upVector * (half - (ty + 0.5) * tileSpan)
+				local part = Instance.new("Part")
+				part.Name = string.format("%s_%d_%d", face.name, tx, ty)
+				part.Anchored = true
+				part.CanCollide = false
+				part.CanQuery = false
+				part.CanTouch = false
+				part.CastShadow = false
+				part.Locked = true
+				part.Material = Enum.Material.SmoothPlastic
+				part.Color = Color3.new(0, 0, 0)
+				part.Size = Vector3.new(partWidth, partWidth, thickness)
+				part.CFrame = CFrame.fromMatrix(center, -rightVector, upVector)
+				part.Parent = model
+				local gui = createSurfaceGui(part, canvasPixels)
+				local skyLabel = createImageLabel(gui, faceImages[faceIndex], 1)
+				skyLabel.ImageRectOffset = Vector2.new(tx * skyTilePixels, ty * skyTilePixels)
+				skyLabel.ImageRectSize = Vector2.new(skyTilePixels, skyTilePixels)
+				dome.skyLabels[#dome.skyLabels + 1] = skyLabel
+				if starImages[faceIndex] then
+					local starLabel = createImageLabel(gui, starImages[faceIndex], 2)
+					starLabel.ImageRectOffset = Vector2.new(tx * starTilePixels, ty * starTilePixels)
+					starLabel.ImageRectSize = Vector2.new(starTilePixels, starTilePixels)
+					starLabel.Visible = false
+					dome.starLabels[#dome.starLabels + 1] = starLabel
+				end
+			end
+		end
+	end
+	model.WorldPivot = CFrame.new()
+	dome.starsVisible = false
+	function dome.setStarsVisible(visible)
+		if dome.starsVisible == visible then
+			return
+		end
+		dome.starsVisible = visible
+		for _, label in ipairs(dome.starLabels) do
+			label.Visible = visible
+		end
+	end
+	function dome.follow(cameraPosition)
+		model:PivotTo(CFrame.new(cameraPosition))
+	end
+	return dome
+end
+
+function Dome.buildQuad(parent, name, widthStuds, image, canvasPixels)
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Locked = true
+	part.Transparency = 1
+	part.Size = Vector3.new(widthStuds, widthStuds, 0.2)
+	part.Parent = parent
+	local gui = createSurfaceGui(part, canvasPixels)
+	local label = createImageLabel(gui, image, 1)
+	label.Visible = false
+	local quad = { part = part, label = label, gui = gui, visible = false }
+	function quad.setVisible(visible)
+		if quad.visible ~= visible then
+			quad.visible = visible
+			label.Visible = visible
+		end
+	end
+	function quad.place(cameraPosition, direction, distance)
+		local position = cameraPosition + direction * distance
+		part.CFrame = CFrame.lookAt(position, cameraPosition)
+	end
+	return quad
+end
+
+local SkyController = {}
+SkyController.__index = SkyController
+
+local function angleBetween(ax, ay, az, bx, by, bz)
+	local dot = ax * bx + ay * by + az * bz
+	if dot > 1 then dot = 1 elseif dot < -1 then dot = -1 end
+	return math.deg(math.acos(dot))
+end
+
+local function newSpriteState(imageFactory, size)
+	return {
+		size = size,
+		pixels = buffer.create(size * size * 4),
+		image = imageFactory.create(size, size),
+		rowCursor = 0,
+		active = false,
+		params = nil,
+		lastParams = nil,
+		renderRows = nil,
+	}
+end
+
+function SkyController.new(imageFactory)
+	local self = setmetatable({}, SkyController)
+	local sky = Config.Sky
+	self.imageFactory = imageFactory
+	self.faceSize = sky.FaceResolution
+	self.starSize = sky.StarResolution
+	self.lut = Sky.newLut(sky.LutElevations, sky.LutAzimuths)
+	self.lutVersion = 0
+	self.faceBuffers = {}
+	self.faceImages = {}
+	for index = 1, 6 do
+		self.faceBuffers[index] = buffer.create(self.faceSize * self.faceSize * 4)
+		self.faceImages[index] = imageFactory.create(self.faceSize, self.faceSize)
+	end
+	self.starBuffers = {}
+	self.starImages = {}
+	if sky.StarsEnabled then
+		for index = 1, 6 do
+			self.starBuffers[index] = buffer.create(self.starSize * self.starSize * 4)
+			self.starImages[index] = imageFactory.create(self.starSize, self.starSize)
+		end
+		self.procedural = Sprites.buildProceduralStars(Core.hash2)
+		self.catalog = {}
+		for index, star in ipairs(Astro.Stars) do
+			self.catalog[index] = { star = star, dx = 0, dy = 0, dz = 0 }
+		end
+	end
+	self.sunSprite = newSpriteState(imageFactory, sky.SunSpriteSize)
+	self.moonSprite = newSpriteState(imageFactory, sky.MoonSpriteSize)
+	self.haloSprite = newSpriteState(imageFactory, sky.HaloSpriteSize)
+	self.stage = "idle"
+	self.lastSnapshot = nil
+	self.lastCompletedAt = -1e9
+	self.hasRendered = false
+	self.starState = { lastExposure = 0, lastSidereal = -1e9, lastBakedAt = -1e9, uploadQueue = {}, baked = false }
+	self.starsVisible = false
+	self.faceUploadPending = false
+	self.haloStrength = sky.HaloStrength
+	return self
+end
+
+function SkyController:useAtmosphere(world)
+	Atmos.configure(world.sunX, world.sunY, world.sunZ, world.aerosol, world.cameraHeight)
+end
+
+function SkyController:skyRadiance(world, dx, dy, dz)
+	local r, g, b = Sky.sample(self.lut, dx, dy, dz)
+	if dy > 0 and world.moonIntensity > 0 then
+		local mr, mg, mb = Atmos.moonSky(dx, dy, dz, world.moonX, world.moonY, world.moonZ, world.moonIntensity)
+		r, g, b = r + mr, g + mg, b + mb
+	end
+	local glow = Atmos.GLOW
+	return r + glow[1], g + glow[2], b + glow[3]
+end
+
+function SkyController:snapshotOf(world)
+	return {
+		sunX = world.sunX, sunY = world.sunY, sunZ = world.sunZ,
+		aerosol = world.aerosol, cameraHeight = world.cameraHeight,
+		moonX = world.moonX, moonY = world.moonY, moonZ = world.moonZ, moonIntensity = world.moonIntensity,
+		exposure = world.exposure,
+	}
+end
+
+function SkyController:planNext(world, now)
+	local last = self.lastSnapshot
+	if not last then
+		return "lut"
+	end
+	if now - self.lastCompletedAt < Config.Sky.MinRefreshInterval then
+		return nil
+	end
+	if angleBetween(world.sunX, world.sunY, world.sunZ, last.sunX, last.sunY, last.sunZ) > 0.1
+		or math.abs(world.aerosol - last.aerosol) > last.aerosol * 0.03
+		or math.abs(world.cameraHeight - last.cameraHeight) > 40 then
+		return "lut"
+	end
+	if math.abs(world.exposure / last.exposure - 1) > 0.04 then
+		return "faces"
+	end
+	if world.moonIntensity > 0 or last.moonIntensity > 0 then
+		if angleBetween(world.moonX, world.moonY, world.moonZ, last.moonX, last.moonY, last.moonZ) > 0.4
+			or math.abs(world.moonIntensity - last.moonIntensity) > 0.04 * math.max(last.moonIntensity, 1e-6) then
+			return "faces"
+		end
+	end
+	return nil
+end
+
+function SkyController:startLut(world)
+	local snapshot = self:snapshotOf(world)
+	self.pendingSnapshot = snapshot
+	self.lutState = Sky.beginBuild(self.lut, snapshot.sunX, snapshot.sunY, snapshot.sunZ, snapshot.aerosol, snapshot.cameraHeight, snapshot.moonX, snapshot.moonY, snapshot.moonZ, snapshot.moonIntensity)
+	self.stage = "lut"
+end
+
+function SkyController:startFaces(world)
+	local snapshot = self.pendingSnapshot or self:snapshotOf(world)
+	snapshot.exposure = world.exposure
+	snapshot.moonX, snapshot.moonY, snapshot.moonZ, snapshot.moonIntensity = world.moonX, world.moonY, world.moonZ, world.moonIntensity
+	self.pendingSnapshot = snapshot
+	local glow = Atmos.GLOW
+	self.faceFrame = {
+		lut = self.lut, Sky = Sky, Core = Core,
+		exposure = snapshot.exposure,
+		glowR = glow[1], glowG = glow[2], glowB = glow[3],
+		moonX = snapshot.moonX, moonY = snapshot.moonY, moonZ = snapshot.moonZ, moonIntensity = snapshot.moonIntensity,
+		moonSky = Atmos.moonSky,
+		ditherSeedA = math.random() * 50, ditherSeedB = math.random() * 50,
+		nightGrain = Config.Sky.NightGrain,
+	}
+	self.faceIndex = 1
+	self.faceRow = 0
+	self.stage = "faces"
+end
+
+function SkyController:finishFaces()
+	for index = 1, 6 do
+		self.imageFactory.write(self.faceImages[index], self.faceSize, self.faceSize, self.faceBuffers[index])
+	end
+	self.lastSnapshot = self.pendingSnapshot
+	self.lastCompletedAt = os.clock()
+	self.hasRendered = true
+	self.stage = "idle"
+end
+
+function SkyController:stepLut(deadline)
+	local snapshot = self.pendingSnapshot
+	local finished = Sky.buildStep(self.lutState, Atmos, deadline)
+	if finished then
+		self.lutVersion = self.lutVersion + 1
+		self.stage = "lutDone"
+	end
+	return snapshot
+end
+
+function SkyController:stepFaces(deadline)
+	local snapshot = self.pendingSnapshot
+	Atmos.configure(snapshot.sunX, snapshot.sunY, snapshot.sunZ, snapshot.aerosol, snapshot.cameraHeight)
+	local size = self.faceSize
+	while self.stage == "faces" and os.clock() < deadline do
+		local rowEnd = math.min(self.faceRow + 3, size - 1)
+		Render.renderFaceRows(Render.Faces[self.faceIndex], size, self.faceBuffers[self.faceIndex], self.faceRow, rowEnd, self.faceFrame)
+		self.faceRow = rowEnd + 1
+		if self.faceRow >= size then
+			self.faceRow = 0
+			self.faceIndex = self.faceIndex + 1
+			if self.faceIndex > 6 then
+				self:finishFaces()
+			end
+		end
+	end
+end
+
+function SkyController:stepSkyPipeline(world, deadline, now)
+	if self.stage == "idle" then
+		local plan = self:planNext(world, now)
+		if plan == "lut" then
+			self:startLut(world)
+		elseif plan == "faces" then
+			self.pendingSnapshot = self:snapshotOf(world)
+			self:startFaces(world)
+		end
+	end
+	if self.stage == "lut" then
+		self:stepLut(deadline)
+	end
+	if self.stage == "lutDone" then
+		self:startFaces(world)
+	end
+	if self.stage == "faces" then
+		self:stepFaces(deadline)
+	end
+end
+
+function SkyController:sunSpriteNeedsRefresh(world)
+	local state = self.sunSprite
+	if state.active or not self.lut.ready then
+		return false
+	end
+	local last = state.lastParams
+	if not last then
+		return true
+	end
+	return last.lutVersion ~= self.lutVersion
+		or math.abs(world.exposure / last.exposure - 1) > 0.03
+		or angleBetween(world.sunX, world.sunY, world.sunZ, last.sunX, last.sunY, last.sunZ) > 0.12
+end
+
+function SkyController:startSunSprite(world)
+	local state = self.sunSprite
+	self:useAtmosphere(world)
+	local sunDirection = { x = world.sunX, y = world.sunY, z = world.sunZ }
+	local half = Config.Sky.SunSpriteHalfAngle
+	local grid = Sprites.makeBaseGrid(world.sunX, world.sunY, world.sunZ, half, 17, function(dx, dy, dz)
+		return self:skyRadiance(world, dx, dy, dz)
+	end)
+	local _, _, _, tr, tg, tb = Atmos.scatter(world.sunX, math.max(world.sunY, 0), world.sunZ, 1e7, 24)
+	local exposure = world.exposure
+	state.params = { lutVersion = self.lutVersion, exposure = exposure, sunX = world.sunX, sunY = world.sunY, sunZ = world.sunZ }
+	state.renderRows = function(rowStart, rowEnd)
+		Sprites.renderSun(state.pixels, state.size, half, sunDirection, grid, tr, tg, tb, exposure, Core, Atmos.E0, rowStart, rowEnd)
+	end
+	state.rowCursor = 0
+	state.active = true
+end
+
+function SkyController:moonSpriteNeedsRefresh(world)
+	local state = self.moonSprite
+	if state.active or not self.lut.ready or world.moonIntensity <= 0 then
+		return false
+	end
+	local last = state.lastParams
+	if not last then
+		return true
+	end
+	return last.lutVersion ~= self.lutVersion
+		or math.abs(world.exposure / last.exposure - 1) > 0.03
+		or angleBetween(world.moonX, world.moonY, world.moonZ, last.moonX, last.moonY, last.moonZ) > 0.12
+		or angleBetween(world.sunX, world.sunY, world.sunZ, last.sunX, last.sunY, last.sunZ) > 0.5
+end
+
+function SkyController:startMoonSprite(world)
+	local state = self.moonSprite
+	self:useAtmosphere(world)
+	local half = Config.Sky.MoonSpriteHalfAngle
+	local moonDirection = { x = world.moonX, y = world.moonY, z = world.moonZ }
+	local sunDirection = { x = world.sunX, y = world.sunY, z = world.sunZ }
+	local grid = Sprites.makeBaseGrid(world.moonX, world.moonY, world.moonZ, half, 9, function(dx, dy, dz)
+		return self:skyRadiance(world, dx, dy, dz)
+	end)
+	local tr, tg, tb = Atmos.aerialTransmittance(1e5, world.moonY)
+	local exposure = world.exposure
+	state.params = { lutVersion = self.lutVersion, exposure = exposure, moonX = world.moonX, moonY = world.moonY, moonZ = world.moonZ, sunX = world.sunX, sunY = world.sunY, sunZ = world.sunZ }
+	state.renderRows = function(rowStart, rowEnd)
+		Sprites.renderMoon(state.pixels, state.size, half, moonDirection, sunDirection, grid, tr, tg, tb, exposure, Core, Core.valueNoise, Astro.Latitude, rowStart, rowEnd)
+	end
+	state.rowCursor = 0
+	state.active = true
+end
+
+function SkyController:haloNeedsRefresh(world)
+	local state = self.haloSprite
+	if state.active or not self.lut.ready or world.sunEl < -1 then
+		return false
+	end
+	local last = state.lastParams
+	if not last then
+		return true
+	end
+	return last.lutVersion ~= self.lutVersion
+		or math.abs(world.exposure / last.exposure - 1) > 0.05
+		or math.abs(self.haloStrength - last.strength) > 0.02
+		or angleBetween(world.sunX, world.sunY, world.sunZ, last.sunX, last.sunY, last.sunZ) > 0.4
+end
+
+function SkyController:startHaloSprite(world)
+	local state = self.haloSprite
+	self:useAtmosphere(world)
+	local half = Config.Sky.HaloSpriteHalfAngle
+	local sunDirection = { x = world.sunX, y = world.sunY, z = world.sunZ }
+	local referenceElevation = math.min(math.rad(world.sunEl) + math.rad(22), math.rad(80))
+	local horizontal = math.sqrt(world.sunX * world.sunX + world.sunZ * world.sunZ)
+	local hx, hz = 0, 1
+	if horizontal > 1e-4 then
+		hx, hz = world.sunX / horizontal, world.sunZ / horizontal
+	end
+	local rdx, rdy, rdz = hx * math.cos(referenceElevation), math.sin(referenceElevation), hz * math.cos(referenceElevation)
+	local skyR, skyG, skyB = self:skyRadiance(world, rdx, rdy, rdz)
+	local R = Atmos.R
+	local altitude = 9500
+	local height = world.cameraHeight
+	local b = (R + height) * rdy
+	local discriminant = b * b - (height - altitude) * (2 * R + height + altitude)
+	local travel = -b + math.sqrt(math.max(discriminant, 0))
+	local tr, tg, tb = Atmos.sunTransmittance(rdx * travel, R + height + rdy * travel, rdz * travel)
+	local exposure = world.exposure
+	local strength = self.haloStrength
+	state.params = { lutVersion = self.lutVersion, exposure = exposure, strength = strength, sunX = world.sunX, sunY = world.sunY, sunZ = world.sunZ }
+	state.renderRows = function(rowStart, rowEnd)
+		Sprites.renderHalo(state.pixels, state.size, half, sunDirection, { skyR, skyG, skyB }, tr, tg, tb, strength, exposure, Core, Atmos.E0, rowStart, rowEnd)
+	end
+	state.rowCursor = 0
+	state.active = true
+end
+
+function SkyController:stepSprite(state, deadline)
+	while state.active and os.clock() < deadline do
+		local rowEnd = math.min(state.rowCursor + 7, state.size - 1)
+		state.renderRows(state.rowCursor, rowEnd)
+		state.rowCursor = rowEnd + 1
+		if state.rowCursor >= state.size then
+			state.active = false
+			self.imageFactory.write(state.image, state.size, state.size, state.pixels)
+			state.lastParams = state.params
+			state.hasImage = true
+		end
+	end
+end
+
+function SkyController:starsNeedBake(world, now)
+	if not Config.Sky.StarsEnabled or not self.lut.ready then
+		return false
+	end
+	if world.sunEl > 6 then
+		return false
+	end
+	local state = self.starState
+	if #state.uploadQueue > 0 then
+		return false
+	end
+	if not state.baked then
+		return true
+	end
+	local speedFactor = math.min(world.timeSpeed, 600)
+	local minimumInterval = speedFactor > 30 and 0.75 or 4
+	if now - state.lastBakedAt < minimumInterval then
+		return false
+	end
+	return math.abs(world.exposure / state.lastExposure - 1) > 0.1
+		or math.abs(world.siderealDegrees - state.lastSidereal) > 0.05
+end
+
+function SkyController:bakeStars(world, now)
+	self:useAtmosphere(world)
+	local state = self.starState
+	local siderealRadians = math.rad(world.siderealDegrees)
+	for _, entry in ipairs(self.catalog) do
+		entry.dx, entry.dy, entry.dz = Astro.starDirection(entry.star, world.siderealDegrees)
+	end
+	local referenceDirectionY = math.sin(math.rad(50))
+	local horizontalScale = math.cos(math.rad(50))
+	local hx, hz = -world.sunX, -world.sunZ
+	local horizontal = math.sqrt(hx * hx + hz * hz)
+	if horizontal < 1e-4 then hx, hz, horizontal = 1, 0, 1 end
+	local skyR, skyG, skyB = self:skyRadiance(world, hx / horizontal * horizontalScale, referenceDirectionY, hz / horizontal * horizontalScale)
+	local context = self.starContext
+	if not context then
+		context = {
+			faces = Render.Faces,
+			size = self.starSize,
+			buffers = self.starBuffers,
+			procedural = self.procedural,
+			catalog = self.catalog,
+			latitudeCos = math.cos(math.rad(Astro.Latitude)),
+			latitudeSin = math.sin(math.rad(Astro.Latitude)),
+			exposeToDisplay = Core.exposeToDisplay,
+		}
+		self.starContext = context
+	end
+	local lut = self.lut
+	context.transmittanceAt = function(dy)
+		return Sky.transmittanceAt(lut, dy)
+	end
+	context.siderealCos, context.siderealSin = math.cos(siderealRadians), math.sin(siderealRadians)
+	context.exposure = world.exposure
+	context.skyR, context.skyG, context.skyB = skyR, skyG, skyB
+	Sprites.bakeStars(context)
+	state.baked = true
+	state.lastExposure = world.exposure
+	state.lastSidereal = world.siderealDegrees
+	state.lastBakedAt = now
+	state.uploadQueue = { 1, 2, 3, 4, 5, 6 }
+end
+
+function SkyController:stepStarUpload()
+	local queue = self.starState.uploadQueue
+	if #queue > 0 then
+		local index = table.remove(queue, 1)
+		self.imageFactory.write(self.starImages[index], self.starSize, self.starSize, self.starBuffers[index])
+	end
+end
+
+function SkyController:update(world, now)
+	local deadline = os.clock() + Config.Sky.SliceBudgetSeconds
+	self:stepSkyPipeline(world, deadline, now)
+	if self.lut.ready then
+		if self.sunSprite.active then
+			self:stepSprite(self.sunSprite, deadline)
+		elseif self:sunSpriteNeedsRefresh(world) then
+			self:startSunSprite(world)
+			self:stepSprite(self.sunSprite, deadline)
+		end
+		if self.moonSprite.active then
+			self:stepSprite(self.moonSprite, deadline)
+		elseif self:moonSpriteNeedsRefresh(world) then
+			self:startMoonSprite(world)
+			self:stepSprite(self.moonSprite, deadline)
+		end
+		if self.haloSprite.active then
+			self:stepSprite(self.haloSprite, deadline)
+		elseif self:haloNeedsRefresh(world) then
+			self:startHaloSprite(world)
+			self:stepSprite(self.haloSprite, deadline)
+		end
+		if self:starsNeedBake(world, now) then
+			self:bakeStars(world, now)
+		end
+	end
+	self:stepStarUpload()
+end
+
+function SkyController:renderNow(world, now)
+	local everything = os.clock() + 120
+	self:startLut(world)
+	while self.stage == "lut" do
+		self:stepLut(everything)
+	end
+	self:startFaces(world)
+	while self.stage == "faces" do
+		self:stepFaces(everything)
+	end
+	self:startSunSprite(world)
+	self:stepSprite(self.sunSprite, everything)
+	if world.moonIntensity > 0 then
+		self:startMoonSprite(world)
+		self:stepSprite(self.moonSprite, everything)
+	end
+	if world.sunEl > -1 then
+		self:startHaloSprite(world)
+		self:stepSprite(self.haloSprite, everything)
+	end
+	if self:starsNeedBake(world, now) then
+		self:bakeStars(world, now)
+		while #self.starState.uploadQueue > 0 do
+			self:stepStarUpload()
+		end
+	end
+end
+
+local LightingDriver = {}
+LightingDriver.__index = LightingDriver
+
+local function clamp(x, lo, hi)
+	if x < lo then return lo elseif x > hi then return hi end
+	return x
+end
+
+local function color(r, g, b)
+	return Color3.new(clamp(r, 0, 1), clamp(g, 0, 1), clamp(b, 0, 1))
+end
+
+local function luminance(r, g, b)
+	return r * 0.2126 + g * 0.7152 + b * 0.0722
+end
+
+local SAVED_LIGHTING_PROPERTIES = {
+	"ClockTime", "GeographicLatitude", "Ambient", "OutdoorAmbient", "Brightness",
+	"ColorShift_Top", "ColorShift_Bottom", "ExposureCompensation",
+	"EnvironmentDiffuseScale", "EnvironmentSpecularScale", "ShadowSoftness",
+}
+
+-- Upper sky quadrature shared by every surface orientation. Rings pack toward the horizon where the sunset glow lives,
+-- spokes start at the sun's azimuth so one sample always looks straight into the glow.
+-- q = { sine, cosine, cos(phi), sin(phi), cosine weight for up facing, cosine weight for facades }
+local ENV_RINGS, ENV_SPOKES = 8, 8
+
+local function buildSkyQuadrature()
+	local quad = {}
+	local deltaPhi = 2 * math.pi / ENV_SPOKES
+	for ring = 0, ENV_RINGS - 1 do
+		local s = (ring + 0.5) / ENV_RINGS
+		local elevation = math.pi / 2 * s * s
+		local deltaElevation = math.pi * s / ENV_RINGS
+		local sine, cosine = math.sin(elevation), math.cos(elevation)
+		local solid = cosine * deltaElevation * deltaPhi
+		for spoke = 0, ENV_SPOKES - 1 do
+			local phi = spoke * deltaPhi
+			quad[#quad + 1] = { sine, cosine, math.cos(phi), math.sin(phi), sine * solid / math.pi, cosine * solid / (math.pi * math.pi) }
+		end
+	end
+	return quad
+end
+
+local function smoothBlend(x)
+	if x < 0 then x = 0 elseif x > 1 then x = 1 end
+	return x * x * (3 - 2 * x)
+end
+
+local SAVED_ATMOSPHERE_PROPERTIES = { "Density", "Offset", "Color", "Decay", "Glare", "Haze" }
+
+function LightingDriver.new()
+	local self = setmetatable({}, LightingDriver)
+	self.original = {}
+	self.quad = buildSkyQuadrature()
+	for _, name in ipairs(SAVED_LIGHTING_PROPERTIES) do
+		local ok, value = pcall(function()
+			return (Lighting :: any)[name]
+		end)
+		if ok then
+			self.original[name] = value
+		end
+	end
+	Cleanup.add(function()
+		for name, value in pairs(self.original) do
+			pcall(function()
+				(Lighting :: any)[name] = value
+			end)
+		end
+	end)
+	self.engineClock = Lighting.ClockTime
+	self.engineLatitude = Lighting.GeographicLatitude
+	self.engineAligned = false
+	self.lastEngineTarget = nil
+	self.engineUsesMoon = false
+	self.lastUpdate = -1e9
+	if Config.Lighting.ManageAtmosphere then
+		local atmosphere = Lighting:FindFirstChildOfClass("Atmosphere")
+		if atmosphere then
+			local saved = {}
+			for _, name in ipairs(SAVED_ATMOSPHERE_PROPERTIES) do
+				saved[name] = (atmosphere :: any)[name]
+			end
+			Cleanup.add(function()
+				for name, value in pairs(saved) do
+					pcall(function()
+						(atmosphere :: any)[name] = value
+					end)
+				end
+			end)
+		else
+			atmosphere = track(Instance.new("Atmosphere"))
+			atmosphere.Parent = Lighting
+		end
+		self.atmosphere = atmosphere
+	end
+	if Config.Lighting.ManageEffects then
+		self.colorCorrection = track(Instance.new("ColorCorrectionEffect"))
+		self.colorCorrection.Name = "GeorgiaSkyColor"
+		self.colorCorrection.Parent = Lighting
+		self.bloom = track(Instance.new("BloomEffect"))
+		self.bloom.Name = "GeorgiaSkyBloom"
+		self.bloom.Parent = Lighting
+		self.sunRays = track(Instance.new("SunRaysEffect"))
+		self.sunRays.Name = "GeorgiaSkySunRays"
+		self.sunRays.Parent = Lighting
+	end
+	return self
+end
+
+function LightingDriver:directionOf(clockTime, latitude, useMoon)
+	Lighting.ClockTime = clockTime
+	Lighting.GeographicLatitude = latitude
+	if useMoon then
+		return Lighting:GetMoonDirection()
+	end
+	return Lighting:GetSunDirection()
+end
+
+function LightingDriver:alignCoarse(target, useMoon)
+	local bestError, bestClock, bestLatitude = math.huge, 12, 0
+	for latitude = -90, 90, 15 do
+		for clockTime = 0, 23.5, 0.5 do
+			local direction = self:directionOf(clockTime, latitude, useMoon)
+			local err = 1 - direction:Dot(target)
+			if err < bestError then
+				bestError, bestClock, bestLatitude = err, clockTime, latitude
+			end
+		end
+	end
+	self.engineClock, self.engineLatitude = bestClock, bestLatitude
+	return bestError
+end
+
+function LightingDriver:alignNewton(target, useMoon)
+	local clockTime, latitude = self.engineClock, self.engineLatitude
+	local stepClock, stepLatitude = 0.05, 1
+	for _ = 1, 3 do
+		local d0 = self:directionOf(clockTime, latitude, useMoon)
+		local dT = (self:directionOf(clockTime + stepClock, latitude, useMoon) - d0) / stepClock
+		local dL = (self:directionOf(clockTime, latitude + stepLatitude, useMoon) - d0) / stepLatitude
+		local residual = target - d0
+		local a11, a12, a22 = dT:Dot(dT), dT:Dot(dL), dL:Dot(dL)
+		local b1, b2 = dT:Dot(residual), dL:Dot(residual)
+		local determinant = a11 * a22 - a12 * a12 + 1e-9
+		local deltaClock = (b1 * a22 - b2 * a12) / determinant
+		local deltaLatitude = (a11 * b2 - a12 * b1) / determinant
+		clockTime = (clockTime + clamp(deltaClock, -1.5, 1.5)) % 24
+		latitude = clamp(latitude + clamp(deltaLatitude, -15, 15), -90, 90)
+	end
+	self.engineClock, self.engineLatitude = clockTime, latitude
+	local final = self:directionOf(clockTime, latitude, useMoon)
+	return 1 - final:Dot(target)
+end
+
+function LightingDriver:alignEngine(world)
+	local useMoon = world.sunY < -0.03 and world.moonY > 0
+	local target = useMoon and Vector3.new(world.moonX, world.moonY, world.moonZ) or Vector3.new(world.sunX, world.sunY, world.sunZ)
+	local last = self.lastEngineTarget
+	if last and not (self.engineUsesMoon ~= useMoon) and (last - target).Magnitude < 0.0008 then
+		return
+	end
+	local err
+	if not self.engineAligned or self.engineUsesMoon ~= useMoon then
+		self:alignCoarse(target, useMoon)
+		err = self:alignNewton(target, useMoon)
+		self.engineAligned = true
+	else
+		err = self:alignNewton(target, useMoon)
+		if err > 2e-4 then
+			self:alignCoarse(target, useMoon)
+			err = self:alignNewton(target, useMoon)
+		end
+	end
+	self.engineUsesMoon = useMoon
+	self.lastEngineTarget = target
+	self.engineError = err
+	Lighting.ClockTime = self.engineClock
+	Lighting.GeographicLatitude = self.engineLatitude
+end
+
+-- Cosine weighted sky radiance seen by up facing surfaces and by facades (averaged over every facing direction)
+function LightingDriver:integrateSky(world, skyController)
+	local sx, sz = world.sunX, world.sunZ
+	local horizontal = math.sqrt(sx * sx + sz * sz)
+	if horizontal < 1e-4 then
+		sx, sz = 1, 0
+	else
+		sx, sz = sx / horizontal, sz / horizontal
+	end
+	local upR, upG, upB, wallR, wallG, wallB = 0, 0, 0, 0, 0, 0
+	for _, q in ipairs(self.quad) do
+		local dx = q[2] * (q[3] * sx - q[4] * sz)
+		local dz = q[2] * (q[3] * sz + q[4] * sx)
+		local r, g, b = skyController:skyRadiance(world, dx, q[1], dz)
+		upR, upG, upB = upR + r * q[5], upG + g * q[5], upB + b * q[5]
+		wallR, wallG, wallB = wallR + r * q[6], wallG + g * q[6], wallB + b * q[6]
+	end
+	return upR, upG, upB, wallR, wallG, wallB
+end
+
+function LightingDriver:update(world, skyController, now)
+	if now - self.lastUpdate < Config.Lighting.UpdateInterval then
+		return
+	end
+	self.lastUpdate = now
+	local lut = skyController.lut
+	if not lut.ready then
+		return
+	end
+	local context = lut.groundContext
+	local sunGround = lut.sunAtGround
+	local E0 = Atmos.E0
+	local exposure = world.exposure
+	local ambientR = context.ambientR + context.moonR
+	local ambientG = context.ambientG + context.moonG
+	local ambientB = context.ambientB + context.moonB
+	local sunVisibility = clamp((world.sunY + 0.02) / 0.05, 0, 1) * (world.cloudSun or 1)
+	local sunTermR = E0 * sunGround[1] * sunVisibility / math.pi
+	local sunTermG = E0 * sunGround[2] * sunVisibility / math.pi
+	local sunTermB = E0 * sunGround[3] * sunVisibility / math.pi
+	local shadedR, shadedG, shadedB = Core.exposeToDisplay(ambientR, ambientG, ambientB, exposure)
+	local litR, litG, litB = Core.exposeToDisplay(ambientR + sunTermR, ambientG + sunTermG, ambientB + sunTermB, exposure)
+	local ambientScale = Config.Lighting.AmbientScale
+	local envR, envG, envB = shadedR, shadedG, shadedB
+	local env = Config.Lighting.Environment
+	if env.Enabled then
+		local upR, upG, upB, wallR, wallG, wallB = self:integrateSky(world, skyController)
+		-- Diffuse ground bounce: sun on the ground plus the sky it sees, scattered back up
+		local sunUp = math.max(world.sunY, 0)
+		local groundR = env.GroundAlbedo * (sunTermR * sunUp + upR)
+		local groundG = env.GroundAlbedo * (sunTermG * sunUp + upG)
+		local groundB = env.GroundAlbedo * (sunTermB * sunUp + upB)
+		-- Sunlit facades facing the sun bounce its colour sideways (average facade sees the sun at cos(elevation) / pi)
+		local facade = env.FacadeAlbedo * env.FacadeViewFactor * math.sqrt(math.max(1 - world.sunY * world.sunY, 0)) / math.pi
+		local up, wall, down = env.UpWeight, env.WallWeight, env.DownWeight
+		-- A facade sees half sky and half ground
+		local mixR = up * upR + wall * (wallR + 0.5 * groundR) + down * groundR + facade * sunTermR + context.moonR
+		local mixG = up * upG + wall * (wallG + 0.5 * groundG) + down * groundG + facade * sunTermG + context.moonG
+		local mixB = up * upB + wall * (wallB + 0.5 * groundB) + down * groundB + facade * sunTermB + context.moonB
+		local lift = 1 + env.AdaptationLift * smoothBlend((world.sunEl + 6) / 10) * (1 - smoothBlend((world.sunEl - 8) / 22))
+		envR, envG, envB = Core.exposeToDisplay(mixR, mixG, mixB, exposure * lift)
+		local low = 1 - clamp(world.sunEl / 35, 0, 1)
+		pcall(function()
+			Lighting.ShadowSoftness = env.ShadowSoftnessHigh + (env.ShadowSoftnessLow - env.ShadowSoftnessHigh) * low
+		end)
+	end
+	local ambientColor = color(envR * ambientScale, envG * ambientScale, envB * ambientScale)
+	Lighting.OutdoorAmbient = ambientColor
+	Lighting.Ambient = ambientColor
+	local sunContribution = math.max(luminance(litR, litG, litB) - luminance(shadedR, shadedG, shadedB), 0)
+	local brightness = sunContribution * 5 * Config.Lighting.BrightnessScale
+	local useMoon = world.sunY < -0.03 and world.moonY > 0
+	if useMoon then
+		brightness = clamp(world.moonIntensity / 3e-3, 0, 1) * 0.35 * Config.Lighting.BrightnessScale
+	end
+	Lighting.Brightness = clamp(brightness, 0, 8)
+	local maxChannel = math.max(sunGround[1], sunGround[2], sunGround[3], 1e-6)
+	local tintStrength = clamp(1 - world.sunY * 2.5, 0, 1) * clamp((world.sunY + 0.06) / 0.1, 0, 1) * 0.5
+	Lighting.ColorShift_Top = color(sunGround[1] / maxChannel * tintStrength, sunGround[2] / maxChannel * tintStrength, sunGround[3] / maxChannel * tintStrength)
+	Lighting.ColorShift_Bottom = color(envR * 0.08, envG * 0.1, envB * 0.14)
+	Lighting.EnvironmentDiffuseScale = 0
+	Lighting.EnvironmentSpecularScale = 0.2
+	Lighting.ExposureCompensation = 0
+	if Config.Lighting.AlignEngineSun then
+		self:alignEngine(world)
+	end
+	local aerosolRatio = world.aerosol / 4e-5
+	local warm = clamp(1 - world.sunY * 4, 0, 1) * clamp((world.sunY + 0.1) / 0.15, 0, 1)
+	if self.atmosphere then
+		local horizonDirectionX, horizonDirectionZ = -world.sunX, -world.sunZ
+		local horizontal = math.sqrt(horizonDirectionX * horizonDirectionX + horizonDirectionZ * horizonDirectionZ)
+		if horizontal < 1e-4 then
+			horizonDirectionX, horizonDirectionZ, horizontal = 1, 0, 1
+		end
+		local elevation = math.rad(4)
+		local hx, hy, hz = horizonDirectionX / horizontal * math.cos(elevation), math.sin(elevation), horizonDirectionZ / horizontal * math.cos(elevation)
+		local hr, hg, hb = skyController:skyRadiance(world, hx, hy, hz)
+		local cr, cg, cb = Core.exposeToDisplay(hr, hg, hb, exposure)
+		self.atmosphere.Color = color(cr, cg, cb)
+		local nr, ng, nb = skyController:skyRadiance(world, world.sunX * 0.98, math.max(world.sunY, 0.05) * 0.98 + 0.02, world.sunZ * 0.98)
+		local dr, dg, db = Core.exposeToDisplay(nr, ng, nb, exposure)
+		self.atmosphere.Decay = color(dr, dg, db)
+		self.atmosphere.Density = clamp(0.06 * aerosolRatio ^ 0.7 * Config.Lighting.AtmosphereDensityScale, 0, 0.5)
+		self.atmosphere.Haze = clamp(0.6 * aerosolRatio, 0, 4)
+		self.atmosphere.Glare = clamp(0.2 + 0.8 * warm, 0, 1)
+		self.atmosphere.Offset = 0.25
+		-- Camera inside a cloud: the sky atmosphere gives way to dense, evenly lit cloud fog
+		local cloudFog = world.cloudFog or 0
+		if cloudFog > 0.002 and world.cloudFogColor then
+			local atmosphere = self.atmosphere
+			atmosphere.Density = atmosphere.Density + (Config.Clouds.FogDensity - atmosphere.Density) * cloudFog
+			atmosphere.Offset = atmosphere.Offset * (1 - cloudFog)
+			atmosphere.Haze = atmosphere.Haze * (1 - cloudFog)
+			atmosphere.Glare = atmosphere.Glare * (1 - cloudFog)
+			atmosphere.Color = atmosphere.Color:Lerp(world.cloudFogColor, cloudFog)
+			atmosphere.Decay = atmosphere.Decay:Lerp(world.cloudFogColor, cloudFog)
+		end
+	end
+	if self.colorCorrection then
+		local night = clamp(-world.sunEl / 12, 0, 1)
+		self.colorCorrection.Saturation = 0.05 - 0.5 * night
+		self.colorCorrection.Contrast = 0.08
+		self.colorCorrection.Brightness = 0
+		self.colorCorrection.TintColor = color(1 - 0.23 * night * 0.8, 1 - 0.1 * night * 0.8, 1)
+		self.bloom.Intensity = 0.25 + 0.3 * warm
+		self.bloom.Size = 26
+		self.bloom.Threshold = 0.92
+		self.sunRays.Intensity = clamp(0.03 + 0.12 * warm, 0, 1) * clamp((world.sunY + 0.05) / 0.1, 0, 1) * (world.cloudSun or 1)
+		self.sunRays.Spread = 0.8
+	end
+end
+
+local Hud = {}
+Hud.__index = Hud
+
+local function createLabel(parent, name, position, size, textSize, bold)
+	local label = Instance.new("TextLabel")
+	label.Name = name
+	label.BackgroundTransparency = 1
+	label.Position = position
+	label.Size = size
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	label.TextYAlignment = Enum.TextYAlignment.Top
+	label.Font = bold and Enum.Font.GothamMedium or Enum.Font.Gotham
+	label.TextSize = textSize
+	label.TextColor3 = Color3.fromRGB(235, 232, 226)
+	label.TextStrokeColor3 = Color3.new(0, 0, 0)
+	label.TextStrokeTransparency = 0.65
+	label.Text = ""
+	label.Parent = parent
+	return label
+end
+
+local function getGuiParent()
+	local ok, container = pcall(function()
+		return gethui()
+	end)
+	if ok and container then
+		return container
+	end
+	local player = Players.LocalPlayer
+	if player then
+		return player:WaitForChild("PlayerGui")
+	end
+	return nil
+end
+
+function Hud.new(state)
+	local parent = getGuiParent()
+	if not parent then
+		return nil
+	end
+	local self = setmetatable({}, Hud)
+	self.state = state
+	local gui = track(Instance.new("ScreenGui"))
+	gui.Name = "GeorgiaSkyHud"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = 50
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = parent
+	self.gui = gui
+	self.clock = createLabel(gui, "Clock", UDim2.fromOffset(18, 52), UDim2.fromOffset(320, 36), 28, true)
+	self.sun = createLabel(gui, "Sun", UDim2.fromOffset(18, 90), UDim2.fromOffset(560, 20), 14, false)
+	self.location = createLabel(gui, "Location", UDim2.fromOffset(18, 112), UDim2.fromOffset(420, 20), 13, false)
+	self.location.TextTransparency = 0.25
+	local bar = Instance.new("Frame")
+	bar.Name = "Bar"
+	bar.AnchorPoint = Vector2.new(0.5, 1)
+	bar.Position = UDim2.new(0.5, 0, 1, -14)
+	bar.Size = UDim2.fromOffset(460, 44)
+	bar.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+	bar.BackgroundTransparency = 0.35
+	bar.BorderSizePixel = 0
+	bar.Parent = gui
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 12)
+	corner.Parent = bar
+	local playButton = Instance.new("TextButton")
+	playButton.Name = "Play"
+	playButton.Position = UDim2.fromOffset(8, 7)
+	playButton.Size = UDim2.fromOffset(30, 30)
+	playButton.BackgroundTransparency = 1
+	playButton.Font = Enum.Font.GothamBold
+	playButton.TextSize = 18
+	playButton.TextColor3 = Color3.fromRGB(240, 236, 228)
+	playButton.Text = "II"
+	playButton.Parent = bar
+	local sliderTrack = Instance.new("Frame")
+	sliderTrack.Name = "Track"
+	sliderTrack.Position = UDim2.fromOffset(48, 20)
+	sliderTrack.Size = UDim2.fromOffset(260, 4)
+	sliderTrack.BackgroundColor3 = Color3.fromRGB(90, 94, 104)
+	sliderTrack.BorderSizePixel = 0
+	sliderTrack.Parent = bar
+	local trackCorner = Instance.new("UICorner")
+	trackCorner.CornerRadius = UDim.new(1, 0)
+	trackCorner.Parent = sliderTrack
+	local knob = Instance.new("Frame")
+	knob.Name = "Knob"
+	knob.AnchorPoint = Vector2.new(0.5, 0.5)
+	knob.Position = UDim2.new(0, 0, 0.5, 0)
+	knob.Size = UDim2.fromOffset(16, 16)
+	knob.BackgroundColor3 = Color3.fromRGB(255, 214, 150)
+	knob.BorderSizePixel = 0
+	knob.Parent = sliderTrack
+	local knobCorner = Instance.new("UICorner")
+	knobCorner.CornerRadius = UDim.new(1, 0)
+	knobCorner.Parent = knob
+	local hit = Instance.new("TextButton")
+	hit.Name = "Hit"
+	hit.BackgroundTransparency = 1
+	hit.Text = ""
+	hit.Position = UDim2.fromOffset(-8, -14)
+	hit.Size = UDim2.new(1, 16, 0, 32)
+	hit.Parent = sliderTrack
+	local speedButton = Instance.new("TextButton")
+	speedButton.Name = "Speed"
+	speedButton.Position = UDim2.fromOffset(322, 7)
+	speedButton.Size = UDim2.fromOffset(130, 30)
+	speedButton.BackgroundColor3 = Color3.fromRGB(40, 44, 52)
+	speedButton.BackgroundTransparency = 0.2
+	speedButton.BorderSizePixel = 0
+	speedButton.Font = Enum.Font.Gotham
+	speedButton.TextSize = 12
+	speedButton.TextColor3 = Color3.fromRGB(235, 232, 226)
+	speedButton.Text = ""
+	speedButton.Parent = bar
+	local speedCorner = Instance.new("UICorner")
+	speedCorner.CornerRadius = UDim.new(0, 8)
+	speedCorner.Parent = speedButton
+	self.playButton = playButton
+	self.track = sliderTrack
+	self.knob = knob
+	self.speedButton = speedButton
+	self.dragging = false
+	local function setFromInput(positionX)
+		local left = sliderTrack.AbsolutePosition.X
+		local width = math.max(sliderTrack.AbsoluteSize.X, 1)
+		local fraction = math.clamp((positionX - left) / width, 0, 1)
+		state.hour = fraction * 24
+	end
+	connect(hit.InputBegan, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			self.dragging = true
+			setFromInput(input.Position.X)
+		end
+	end)
+	connect(UserInputService.InputChanged, function(input)
+		if self.dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+			setFromInput(input.Position.X)
+		end
+	end)
+	connect(UserInputService.InputEnded, function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			self.dragging = false
+		end
+	end)
+	connect(playButton.Activated, function()
+		state.playing = not state.playing
+	end)
+	connect(speedButton.Activated, function()
+		state.speedIndex = state.speedIndex % #Config.Speeds + 1
+	end)
+	self.lastText = -1e9
+	return self
+end
+
+function Hud:update(world, now)
+	local state = self.state
+	self.playButton.Text = state.playing and "II" or ">"
+	self.speedButton.Text = Config.SpeedLabels[state.speedIndex] or tostring(Config.Speeds[state.speedIndex])
+	self.knob.Position = UDim2.new(state.hour / 24, 0, 0.5, 0)
+	if now - self.lastText < 0.25 then
+		return
+	end
+	self.lastText = now
+	self.clock.Text = Astro.formatClock(state.hour)
+	local illumination = math.floor((1 + math.cos(math.rad(world.moonPhase))) * 50 + 0.5)
+	self.sun.Text = string.format("Sun %.1f\u{00B0} above horizon \u{00B7} azimuth %.0f\u{00B0} \u{00B7} Moon %d%% lit, %.0f\u{00B0}", world.sunEl, world.sunAz, illumination, world.moonEl)
+	self.location.Text = "Atlanta, Georgia \u{00B7} 33.749\u{00B0} N, 84.388\u{00B0} W"
+end
+
+local function resolveStartTime()
+	local civil = os.date("*t")
+	local startHour = Config.StartHour
+	if startHour == "Now" then
+		local utcSeconds = os.time()
+		local utc = os.date("!*t", utcSeconds)
+		local offset = Astro.easternOffsetHours(utc.year, utc.month, utc.day)
+		local atlanta = os.date("!*t", utcSeconds + offset * 3600)
+		Astro.setDate(atlanta.year, atlanta.month, atlanta.day)
+		return atlanta.hour + atlanta.min / 60 + atlanta.sec / 3600
+	end
+	Astro.setDate(civil.year, civil.month, civil.day)
+	if type(startHour) == "number" then
+		return startHour % 24
+	end
+	local hour = 17
+	local t = 12
+	while t < 24 do
+		if Astro.sunAt(t) < 1.2 then
+			hour = t
+			break
+		end
+		t = t + 1 / 60
+	end
+	return hour
+end
+
+-- LensFlare: screen space flare placed from the real sun position and hidden by world geometry
+local LensFlare = {}
+LensFlare.__index = LensFlare
+
+local WHITE = Color3.new(1, 1, 1)
+
+local function smooth01(t)
+	if t < 0 then t = 0 elseif t > 1 then t = 1 end
+	return t * t * (3 - 2 * t)
+end
+
+-- Asset cache: download each texture once into the executor workspace, then reuse it through getcustomasset
+local function downloadBody(url)
+	local ok, body = pcall(function()
+		return game:HttpGet(url)
+	end)
+	if ok and type(body) == "string" and #body > 0 then
+		return body
+	end
+	local requested, response = pcall(function()
+		return (request or http_request)({ Url = url, Method = "GET" })
+	end)
+	if requested and type(response) == "table" and type(response.Body) == "string" and #response.Body > 0 then
+		return response.Body
+	end
+	return nil
+end
+
+local function resolveFlareAsset(name, url)
+	local settings = Config.LensFlare
+	local path = string.format("%s/%s_v%d.png", settings.CacheFolder, name, settings.CacheVersion)
+	local cached = false
+	pcall(function()
+		cached = isfile(path)
+	end)
+	if not cached then
+		local body = downloadBody(url)
+		if not body or string.sub(body, 2, 4) ~= "PNG" then
+			return nil
+		end
+		local written = pcall(function()
+			writefile(path, body)
+		end)
+		if not written then
+			return nil
+		end
+	end
+	local ok, asset = pcall(function()
+		return getcustomasset(path)
+	end)
+	if ok and asset and asset ~= "" then
+		return asset
+	end
+	return nil
+end
+
+function LensFlare.new()
+	local settings = Config.LensFlare
+	local parent = getGuiParent()
+	if not parent then
+		return nil
+	end
+	local self = setmetatable({}, LensFlare)
+	self.ready = false
+	self.visible = false
+	self.visibility = 0
+	self.allLabels = {}
+	self.pieces = {}
+	self.ghosts = {}
+	self.filterKey = nil
+	local rig = track(Instance.new("Part"))
+	rig.Name = "GeorgiaSkyFlareRig"
+	rig.Anchored = true
+	rig.CanCollide = false
+	rig.CanQuery = false
+	rig.CanTouch = false
+	rig.CastShadow = false
+	rig.Transparency = 1
+	rig.Size = Vector3.new(0.1, 0.1, 0.1)
+	rig.Parent = Workspace.CurrentCamera
+	self.rig = rig
+	local gui = track(Instance.new("ScreenGui"))
+	gui.Name = "GeorgiaSkyFlare"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+	gui.DisplayOrder = settings.DisplayOrder
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	gui.Parent = parent
+	self.gui = gui
+	self.rayParams = RaycastParams.new()
+	self.rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	self.rayParams.IgnoreWater = true
+	task.spawn(function()
+		self:load()
+	end)
+	return self
+end
+
+function LensFlare:addLabel(name, asset, zIndex)
+	local label = Instance.new("ImageLabel")
+	label.Name = name
+	label.BackgroundTransparency = 1
+	label.BorderSizePixel = 0
+	label.AnchorPoint = Vector2.new(0.5, 0.5)
+	label.Image = asset
+	label.ImageTransparency = 1
+	label.Visible = false
+	label.ZIndex = zIndex
+	label.Parent = self.gui
+	self.allLabels[#self.allLabels + 1] = label
+	return label
+end
+
+-- Additive square piece: one particle, re-emitted every frame so size, colour and rotation are always current
+function LensFlare:addPiece(name, asset)
+	local attachment = Instance.new("Attachment")
+	attachment.Name = name
+	attachment.Parent = self.rig
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Name = name
+	emitter.Texture = asset
+	emitter.Enabled = false
+	emitter.Rate = 0
+	emitter.Lifetime = NumberRange.new(10)
+	emitter.Speed = NumberRange.new(0)
+	emitter.LightEmission = 1
+	emitter.LightInfluence = 0
+	emitter.LockedToPart = true
+	emitter.Orientation = Enum.ParticleOrientation.FacingCamera
+	emitter.Parent = attachment
+	local piece = { emitter = emitter, attachment = attachment }
+	self.pieces[#self.pieces + 1] = piece
+	return piece
+end
+
+-- Particles are square only, so the wide streak is an additive Beam stretched between two attachments
+function LensFlare:addStreak(asset)
+	local left = Instance.new("Attachment")
+	left.Name = "StreakLeft"
+	left.Parent = self.rig
+	local right = Instance.new("Attachment")
+	right.Name = "StreakRight"
+	right.Parent = self.rig
+	local beam = Instance.new("Beam")
+	beam.Name = "Streak"
+	beam.Attachment0 = left
+	beam.Attachment1 = right
+	beam.Texture = asset
+	beam.TextureMode = Enum.TextureMode.Stretch
+	beam.TextureSpeed = 0
+	beam.FaceCamera = true
+	beam.Segments = 1
+	beam.LightEmission = 1
+	beam.LightInfluence = 0
+	beam.Enabled = false
+	beam.Parent = self.rig
+	local piece = { beam = beam, left = left, right = right }
+	self.pieces[#self.pieces + 1] = piece
+	return piece
+end
+
+function LensFlare:load()
+	local settings = Config.LensFlare
+	pcall(function()
+		if not isfolder(settings.CacheFolder) then
+			makefolder(settings.CacheFolder)
+		end
+	end)
+	local assets = {}
+	local missing = {}
+	for name, url in pairs(settings.Urls) do
+		if url ~= "" then
+			local asset = resolveFlareAsset(name, url)
+			if asset then
+				assets[name] = asset
+			else
+				missing[#missing + 1] = name
+			end
+		end
+	end
+	if #missing > 0 then
+		notify("Lens flare textures could not be loaded: " .. table.concat(missing, ", "))
+	end
+	if not self.gui.Parent then
+		return
+	end
+	if assets.glow then
+		self.veil = self:addPiece("Veil", assets.glow)
+		self.bloom = self:addPiece("Bloom", assets.glow)
+	end
+	if assets.streak then
+		self.streak = self:addStreak(assets.streak)
+	end
+	if assets.starburst then
+		self.starburst = self:addPiece("Starburst", assets.starburst)
+	end
+	if assets.glow then
+		self.core = self:addPiece("Core", assets.glow)
+	end
+	for index, ghost in ipairs(settings.Ghosts) do
+		if assets[ghost.texture] then
+			self.ghosts[#self.ghosts + 1] = { piece = self:addPiece("Ghost" .. index, assets[ghost.texture]), settings = ghost }
+		end
+	end
+	if assets.dirt then
+		local dirt = self:addLabel("Dirt", assets.dirt, 30)
+		dirt.AnchorPoint = Vector2.zero
+		dirt.Position = UDim2.fromScale(0, 0)
+		dirt.Size = UDim2.fromScale(1, 1)
+		dirt.ScaleType = Enum.ScaleType.Crop
+		self.dirt = dirt
+	end
+	self.ready = true
+end
+
+function LensFlare:setVisible(visible)
+	if self.visible == visible then
+		return
+	end
+	self.visible = visible
+	for _, label in ipairs(self.allLabels) do
+		label.Visible = visible
+	end
+	if not visible then
+		for _, piece in ipairs(self.pieces) do
+			if piece.emitter then
+				piece.emitter:Clear()
+			else
+				piece.beam.Enabled = false
+			end
+		end
+	end
+end
+
+-- Casts through nearly invisible parts so glass-like helpers do not hide the flare
+function LensFlare:rayBlocked(origin, direction)
+	local remaining = Config.LensFlare.OcclusionDistance
+	local current = origin
+	for _ = 1, 3 do
+		local result = Workspace:Raycast(current, direction * remaining, self.rayParams)
+		if not result then
+			return false
+		end
+		local hit = result.Instance
+		if hit:IsA("Terrain") or hit.Transparency < 0.9 then
+			return true
+		end
+		remaining = remaining - (result.Position - current).Magnitude - 0.1
+		current = result.Position + direction * 0.1
+		if remaining <= 0 then
+			return false
+		end
+	end
+	return false
+end
+
+-- Fraction of five sun-disc samples that have a clear line of sight (soft edges through foliage and gaps)
+function LensFlare:measureVisibility(origin, sunDirection, skyFolder)
+	local settings = Config.LensFlare
+	local character = Players.LocalPlayer and Players.LocalPlayer.Character
+	if self.filterKey ~= character or self.filterFolder ~= skyFolder then
+		self.filterKey = character
+		self.filterFolder = skyFolder
+		local filter = {}
+		if character then
+			filter[#filter + 1] = character
+		end
+		if skyFolder then
+			filter[#filter + 1] = skyFolder
+		end
+		self.rayParams.FilterDescendantsInstances = filter
+	end
+	local right = sunDirection:Cross(Vector3.yAxis)
+	if right.Magnitude < 0.01 then
+		right = Vector3.xAxis
+	end
+	right = right.Unit
+	local up = right:Cross(sunDirection).Unit
+	local spread = math.tan(math.rad(settings.OcclusionSpreadDegrees))
+	local offsets = { Vector2.zero, Vector2.new(1, 0), Vector2.new(-1, 0), Vector2.new(0, 1), Vector2.new(0, -1) }
+	local clear = 0
+	for _, offset in ipairs(offsets) do
+		local direction = (sunDirection + right * (offset.X * spread) + up * (offset.Y * spread)).Unit
+		if not self:rayBlocked(origin, direction) then
+			clear = clear + 1
+		end
+	end
+	return clear / #offsets
+end
+
+-- Puts a piece at a screen position (pixels). Camera space is the rig's local space, so no per frame lag.
+-- `rotation` is in GUI degrees (clockwise); it only applies to particles and is fixed at emit time.
+function LensFlare:place(piece, alpha, color, position, size, rotation)
+	local scale = self.studsPerPixel
+	local viewport = self.viewport
+	local x = (position.X - viewport.X * 0.5) * scale
+	local y = (viewport.Y * 0.5 - position.Y) * scale
+	local z = -Config.LensFlare.Depth
+	local visible = alpha > 0.002
+	if piece.beam then
+		local beam = piece.beam
+		beam.Enabled = visible
+		if visible then
+			local half = size.X * scale * 0.5
+			piece.left.Position = Vector3.new(x - half, y, z)
+			piece.right.Position = Vector3.new(x + half, y, z)
+			beam.Width0 = size.Y * scale
+			beam.Width1 = size.Y * scale
+			beam.Transparency = NumberSequence.new(1 - clamp(alpha, 0, 1))
+			beam.Color = ColorSequence.new(color)
+		end
+		return
+	end
+	local emitter = piece.emitter
+	emitter:Clear()
+	if not visible then
+		return
+	end
+	piece.attachment.Position = Vector3.new(x, y, z)
+	emitter.Size = NumberSequence.new(size.X * scale)
+	emitter.Transparency = NumberSequence.new(1 - clamp(alpha, 0, 1))
+	emitter.Color = ColorSequence.new(color)
+	emitter.Rotation = NumberRange.new((rotation or 0) * Config.LensFlare.ParticleRotationSign)
+	emitter:Emit(1)
+end
+
+-- Sun tint for one flare piece: toward the (lifted) sun colour by `strength`, then the optional coating hue
+local function flareColor(lifted, strength, hue)
+	local color = WHITE:Lerp(lifted, strength)
+	if hue then
+		return Color3.new(color.R * hue.R, color.G * hue.G, color.B * hue.B)
+	end
+	return color
+end
+
+function LensFlare:update(world, camera, skyController, deltaTime, skyFolder)
+	if not self.ready then
+		return
+	end
+	local settings = Config.LensFlare
+	local viewport = camera.ViewportSize
+	local origin = camera.CFrame.Position
+	local sunDirection = Vector3.new(world.sunX, world.sunY, world.sunZ)
+	local screenPoint = camera:WorldToViewportPoint(origin + sunDirection * 1000)
+	local center = viewport * 0.5
+	local sunPosition = Vector2.new(screenPoint.X, screenPoint.Y)
+	-- Every ghost lies on this line: from the sun image through the optical centre of the lens
+	local axis = center - sunPosition
+	local halfDiagonal = viewport.Magnitude * 0.5
+	local distance = axis.Magnitude / halfDiagonal
+	local edge = 1 - smooth01((distance - settings.EdgeFadeStart) / (settings.EdgeFadeEnd - settings.EdgeFadeStart))
+	local elevationFade = smooth01((world.sunEl - settings.FadeInElevationStart) / (settings.FadeInElevationEnd - settings.FadeInElevationStart))
+	local inFront = screenPoint.Z > 0
+	local target = 0
+	if inFront and edge > 0 and elevationFade > 0 then
+		target = self:measureVisibility(origin, sunDirection, skyFolder)
+	end
+	self.visibility = self.visibility + clamp(target - self.visibility, -deltaTime / settings.OcclusionFadeOutSeconds, deltaTime / settings.OcclusionFadeInSeconds)
+	local intensity = settings.Intensity * edge * elevationFade * self.visibility * (world.cloudSun or 1)
+	if not inFront or intensity < 0.002 then
+		self:setVisible(false)
+		return
+	end
+	self:setVisible(true)
+	if self.rig.Parent ~= camera then
+		self.rig.Parent = camera
+	end
+	self.rig.CFrame = camera.CFrame
+	self.viewport = viewport
+	self.studsPerPixel = 2 * settings.Depth * math.tan(math.rad(camera.FieldOfView) * 0.5) / viewport.Y
+	-- Sun as the lens sees it. Transmittance toward the sun gives both its colour and how much light is left;
+	-- camera exposure compensates for part of the dimming, so the product is the on screen brightness.
+	skyController:useAtmosphere(world)
+	local tr, tg, tb = Atmos.sunTransmittance(0, Atmos.R + world.cameraHeight, 0)
+	local peak = math.max(tr, tg, tb)
+	local glare = clamp(peak * world.exposure / settings.GlareReference, 0, 1) ^ settings.GlareExponent
+	local sunColor = WHITE
+	if peak > 1e-4 then
+		local softening = settings.ColorSoftening
+		sunColor = Color3.new((tr / peak) ^ softening, (tg / peak) ^ softening, (tb / peak) ^ softening)
+	end
+	local lifted = sunColor:Lerp(WHITE, settings.SunColorLift)
+	local reference = math.min(viewport.X, viewport.Y)
+	local function square(size)
+		return Vector2.new(reference * size, reference * size)
+	end
+	local veil = settings.Veil
+	if self.veil then
+		self:place(self.veil, veil.alpha * intensity * glare, flareColor(lifted, veil.tint), sunPosition, square(veil.size))
+	end
+	local bloom = settings.Bloom
+	if self.bloom then
+		self:place(self.bloom, bloom.alpha * intensity * glare, flareColor(lifted, bloom.tint), sunPosition, square(bloom.size))
+	end
+	local streak = settings.Streak
+	if self.streak then
+		local width = viewport.X * streak.width
+		self:place(self.streak, streak.alpha * intensity * glare ^ 1.3, flareColor(lifted, streak.tint), sunPosition, Vector2.new(width, width / streak.aspect))
+	end
+	local starburst = settings.Starburst
+	if self.starburst then
+		local scale = starburst.minScale + (1 - starburst.minScale) * glare
+		self:place(self.starburst, starburst.alpha * intensity * glare ^ 0.7, flareColor(lifted, starburst.tint), sunPosition, square(starburst.size * scale), starburst.rotationDegrees)
+	end
+	local core = settings.Core
+	if self.core then
+		self:place(self.core, core.alpha * intensity * glare, flareColor(lifted, core.tint), sunPosition, square(core.size))
+	end
+	local offAxis = clamp(distance, 0, 1)
+	local falloff = 1 - settings.GhostDistanceFalloff * offAxis
+	local axisWeight = settings.GhostOnAxisFloor + (1 - settings.GhostOnAxisFloor) * smooth01(distance / settings.GhostOnAxisRamp)
+	local growth = 1 + settings.GhostSizeGrowth * offAxis
+	local ghostBrightness = settings.GhostStrength * intensity * glare ^ 1.2 * falloff * axisWeight
+	local axisLength = axis.Magnitude
+	for _, entry in ipairs(self.ghosts) do
+		local ghost = entry.settings
+		local position = sunPosition + axis * ghost.k
+		local ghostDistance = (position - center).Magnitude / halfDiagonal
+		local fade = 1 - smooth01((ghostDistance - settings.GhostEdgeFadeStart) / (settings.GhostEdgeFadeEnd - settings.GhostEdgeFadeStart))
+		local rotation = 0
+		local normal = settings.TextureNormalDegrees[ghost.texture]
+		if normal and axisLength > 1 then
+			-- Bright edge faces the sun; the direction flips for ghosts that sit beyond the sun
+			local direction = ghost.k >= 0 and -axis or axis
+			rotation = math.deg(math.atan2(direction.Y, direction.X)) - normal
+		end
+		self:place(entry.piece, ghost.alpha * ghostBrightness * fade, flareColor(lifted, ghost.tint, ghost.hue), position, square(ghost.size * growth), rotation)
+	end
+	if self.dirt then
+		self.dirt.ImageColor3 = flareColor(lifted, 0.7)
+		self.dirt.ImageTransparency = 1 - clamp(settings.DirtAlpha * intensity * glare, 0, 1)
+	end
+end
+
+-- Clouds: particle volumetric clouds, lit by the same sun, sky and exposure that drive the sky dome.
+--   * Every puff is a ParticleEmitter pair: an alpha body (shadowed colour, gives the cloud mass and blocks the sky) and
+--     an additive sunlit layer (the sun side, the silver lining, the glow). Flat layers use horizontal sheets.
+--   * Sun colour comes from Atmos.sunTransmittance at each cloud's real altitude, so low cloud goes dark and red at
+--     sunset while cirrus keeps glowing long after.
+--   * Every puff is shadowed by the other puffs along the sun ray (Beer-Lambert plus three multiple scattering octaves),
+--     lit by the sky above and bounced ground light below, and scattered with a Henyey-Greenstein phase function so a
+--     cloud between you and the sun gets its bright rim.
+--   * Clouds sit at real world altitudes: fly over them, under them or through them. Inside a cloud the atmosphere is
+--     replaced by cloud fog, and a cloud on the sun ray dims the real sunlight (LightingDriver reads world.cloudSun).
+local Clouds = (function()
+local Clouds = {}
+Clouds.__index = Clouds
+
+local sqrt, exp, abs, floor, sin, cos, min, max, deg, rad, pi = math.sqrt, math.exp, math.abs, math.floor, math.sin, math.cos, math.min, math.max, math.deg, math.rad, math.pi
+local atan2 = math.atan2 or math.atan
+local clock = os.clock
+local exposeToDisplay = Core.exposeToDisplay
+
+local TWO_PI = pi * 2
+local INV_PI = 1 / pi
+-- Each puff is one long lived particle, re-emitted before it expires (and whenever its look changes)
+local PARTICLE_LIFETIME = 30
+local MAX_EMIT_AGE = 12
+local SHADOW_STALE_DOT = cos(rad(0.3))
+local SUN_STALE_DOT = cos(rad(0.06))
+
+-- Fraction of the texture width the visible cloud occupies (the rest is transparent margin)
+local EXTENT = {
+	cumulus_puff = 0.86, cumulus_erode = 0.81, cumulus_base = 0.93, cumulonimbus_anvil = 0.95,
+	stratocumulus_sheet = 0.92, stratus_veil = 0.92, altocumulus_field = 0.92, cirrus_streaks = 0.9, cirrostratus_veil = 0.9,
+}
+
+local function clampf(x, lo, hi)
+	if x < lo then return lo elseif x > hi then return hi end
+	return x
+end
+
+local function smooth(e0, e1, x)
+	local t = (x - e0) / (e1 - e0)
+	if t < 0 then t = 0 elseif t > 1 then t = 1 end
+	return t * t * (3 - 2 * t)
+end
+
+local function lerp(a, b, t)
+	return a + (b - a) * t
+end
+
+local function newRng(seed)
+	local s = floor(seed) % 2147483646 + 1
+	return function()
+		s = (s * 48271) % 2147483647
+		return s / 2147483647
+	end
+end
+
+local function between(rng, range)
+	return range[1] + (range[2] - range[1]) * rng()
+end
+
+-- Two stream reflectance of a layer of optical depth tau (water droplets, g = 0.85)
+local function reflectance(tau)
+	local x = 0.1125 * tau
+	return x / (1 + x)
+end
+
+-- 4 pi times the Henyey-Greenstein phase function (1 = isotropic)
+local function phaseLobe(g, c)
+	local d = 1 + g * g - 2 * g * c
+	return (1 - g * g) / (d * sqrt(d))
+end
+
+-- Forward scattering peak (silver lining) plus a weaker backscatter lobe
+local function cloudPhase(c)
+	local p = 0.7 * phaseLobe(0.6, c) + 0.3 * phaseLobe(-0.25, c)
+	if p < 0.25 then return 0.25 elseif p > 9 then return 9 end
+	return p
+end
+
+-- Asset cache shared with the lens flare: download once into the executor workspace, reuse through getcustomasset
+local function resolveCloudAsset(name)
+	local settings = Config.Clouds
+	local path = string.format("%s/%s_v%d.png", settings.CacheFolder, name, settings.CacheVersion)
+	local cached = false
+	pcall(function()
+		cached = isfile(path)
+	end)
+	if not cached then
+		local body = downloadBody(settings.BaseUrl .. name .. ".png")
+		if not body or string.sub(body, 2, 4) ~= "PNG" then
+			return nil
+		end
+		local written = pcall(function()
+			writefile(path, body)
+		end)
+		if not written then
+			return nil
+		end
+	end
+	local ok, asset = pcall(function()
+		return getcustomasset(path)
+	end)
+	if ok and asset and asset ~= "" then
+		return asset
+	end
+	return nil
+end
+
+-- Optical depth along (dx, dy, dz) from the centre of puff i through the other puffs of its cloud
+local function computeTau(cloud, i, dx, dy, dz, kappa)
+	local ax, ay, az, ar, ad = cloud.ax, cloud.ay, cloud.az, cloud.ar, cloud.ad
+	local x0, y0, z0 = ax[i], ay[i], az[i]
+	local sum = 0
+	for j = 1, cloud.count do
+		local dj = ad[j]
+		if dj > 0 and j ~= i then
+			local rx, ry, rz = ax[j] - x0, ay[j] - y0, az[j] - z0
+			local tca = rx * dx + ry * dy + rz * dz
+			local rj = ar[j]
+			if tca > -rj then
+				local r2 = rj * rj
+				local d2 = rx * rx + ry * ry + rz * rz - tca * tca
+				if d2 < r2 then
+					local h = sqrt(r2 - d2)
+					local t0 = tca - h
+					if t0 < 0 then t0 = 0 end
+					local chord = tca + h - t0
+					if chord > 0 then
+						sum = sum + chord * dj * (1 - 0.55 * d2 / r2)
+					end
+				end
+			end
+		end
+	end
+	-- Only a sliver of the puff's own body shadows its lit surface
+	local tau = sum * kappa + 0.12 * kappa * ad[i] * ar[i]
+	local sheets = cloud.sheets
+	if dy > 0.03 and sheets then
+		for _, k in ipairs(sheets) do
+			local t = (ay[k] - y0) / dy
+			if t > 0 then
+				local hx, hz = x0 + dx * t - ax[k], z0 + dz * t - az[k]
+				local rr = ar[k]
+				local d2 = hx * hx + hz * hz
+				if d2 < rr * rr then
+					tau = tau + cloud.sheetTau[k] * sqrt(1 - d2 / (rr * rr)) / max(dy, 0.12)
+				end
+			end
+		end
+	end
+	if tau > 80 then tau = 80 end
+	return tau
+end
+
+local function addPuff(cloud, puff)
+	puff.cloud = cloud
+	puff.index = #cloud.puffs + 1
+	cloud.puffs[puff.index] = puff
+	return puff
+end
+
+local function newCloud(kind)
+	local settings = Config.Clouds
+	local layer = settings.Layers[kind]
+	local angle = atan2(settings.WindDirZ, settings.WindDirX) + rad(layer.veer)
+	return {
+		kind = kind,
+		puffs = {},
+		baseY = layer.baseY + settings.AltitudeOffset,
+		realBase = layer.realBase,
+		realTop = layer.realTop,
+		windX = cos(angle),
+		windZ = sin(angle),
+		windDeg = deg(angle),
+		speed = layer.speed,
+		visible = false,
+		sunR0 = 0, sunG0 = 0, sunB0 = 0, sunR1 = 0, sunG1 = 0, sunB1 = 0,
+		lightVersion = -1,
+		shSX = 0, shSY = 0, shSZ = 0,
+		shadowBusy = false,
+		x = 0, z = 0,
+	}
+end
+
+-- A convective cloud: flat base, billowing dome made of overlapping lobed puffs, ragged edge wisps, a few cap puffs
+local function genConvective(cloud, rng, shape)
+	local width = between(rng, shape.width)
+	local height = between(rng, shape.height)
+	local count = floor(between(rng, shape.count) + 0.5)
+	local a = width * 0.5
+	local towering = shape.towering
+	local flat = shape.flat or 1
+	local elong = 0.8 + rng() * 0.45
+	local yaw = rng() * TWO_PI
+	local cy, sy = cos(yaw), sin(yaw)
+	local function profile(u)
+		if towering then
+			return 0.5 + 0.5 * (1 - u ^ 1.7) ^ 0.5
+		end
+		return (1 - u ^ (2.2 * flat)) ^ 0.5 * (1 + 0.18 * sin(pi * min(u / 0.9, 1)))
+	end
+	local lowBelt = floor(count * 0.3)
+	for i = 1, count do
+		local u
+		if i <= lowBelt then
+			u = rng() * 0.14
+		else
+			u = rng() ^ 0.9
+		end
+		local outer = i > lowBelt and rng() < 0.55
+		local rho = a * profile(u)
+		if outer then
+			rho = rho * (0.62 + 0.38 * sqrt(rng()))
+		else
+			rho = rho * (rng() ^ 0.75)
+		end
+		local ang = rng() * TWO_PI
+		local px, pz = rho * cos(ang) * elong, rho * sin(ang) / elong
+		local lx, lz = px * cy - pz * sy, px * sy + pz * cy
+		local r
+		if towering then
+			r = a * (0.46 - 0.2 * u) * (0.8 + 0.55 * rng())
+		else
+			r = a * (0.36 - 0.16 * u) * (0.85 + 0.6 * rng())
+		end
+		if r < a * 0.1 then r = a * 0.1 end
+		local ly = u * height
+		if ly < r * 0.95 then ly = r * 0.95 end
+		local lobed = (outer and rng() < 0.7) or (u > 0.55 and rng() < 0.6)
+		addPuff(cloud, {
+			sheet = false, tex = lobed and "cumulus_puff" or "cumulus_base", lx = lx, ly = ly, lz = lz, r = r,
+			rotRange = lobed and 22 or 60, dens = 0.82 + 0.18 * rng(), bodyOpacity = Config.Clouds.BodyOpacity, role = "body",
+		})
+	end
+	for _ = 1, floor(count * 0.2) do
+		local u = 0.1 + rng() * 0.7
+		local ang = rng() * TWO_PI
+		local rho = a * profile(u) * (1 + 0.3 * rng())
+		local px, pz = rho * cos(ang) * elong, rho * sin(ang) / elong
+		addPuff(cloud, {
+			sheet = false, tex = "cumulus_erode", lx = px * cy - pz * sy, ly = u * height + 10, lz = px * sy + pz * cy,
+			r = a * (0.12 + 0.1 * rng()), rotRange = 180, dens = 0.5 + 0.15 * rng(), bodyOpacity = Config.Clouds.BodyOpacity, role = "wisp",
+		})
+	end
+	for _ = 1, max(2, floor(count * 0.12)) do
+		local u = 0.82 + rng() * 0.18
+		local ang = rng() * TWO_PI
+		local rho = a * profile(u) * 0.6 * rng()
+		local px, pz = rho * cos(ang) * elong, rho * sin(ang) / elong
+		local r = a * (0.16 + 0.08 * rng()) * (towering and 1.3 or 1)
+		addPuff(cloud, {
+			sheet = false, tex = "cumulus_puff", lx = px * cy - pz * sy, ly = u * height + r * 0.3, lz = px * sy + pz * cy,
+			r = r, rotRange = 22, dens = 0.9, bodyOpacity = Config.Clouds.BodyOpacity, role = "cap",
+		})
+	end
+	-- Flat dark underside
+	for _ = 1, 2 do
+		addPuff(cloud, {
+			sheet = true, tex = "cumulus_base", lx = (rng() - 0.5) * a * 0.3, ly = 2 + rng() * 3, lz = (rng() - 0.5) * a * 0.3,
+			r = a * (0.8 + 0.15 * rng()) * EXTENT.cumulus_base, rotDeg = rng() * 360, dens = 0.9, tauVis = 30, tauSun = 30,
+			thick = 0, bodyOpacity = 0.9, role = "under",
+		})
+	end
+	local phys = Config.Clouds.Physics
+	-- Stable layer: rising air stalls where the atmosphere stops being unstable and fans out sideways, so the dome
+	-- flattens and spreads instead of ending in a round top. Towering clouds with an anvil stall at the tropopause.
+	local stableY = shape.stable and height * shape.stable
+	if stableY then
+		local fan = shape.fan or 0.3
+		for _, p in ipairs(cloud.puffs) do
+			if not p.sheet and not (shape.anvil and p.role == "cap") then
+				local over = p.ly + p.r * 0.7 - stableY
+				if over > 0 then
+					local t = clampf(over / max(height - stableY + p.r, 1), 0, 1)
+					local k = 1 + fan * (0.35 + 0.65 * t)
+					p.lx, p.lz = p.lx * k, p.lz * k
+					p.ly = max(p.ly - over * 0.75, p.r)
+				end
+			end
+		end
+	end
+	-- Wind shear: the wind changes with height, so the cloud leans downwind and its top turns with the wind aloft
+	local shear = shape.shear or 0
+	local turn = rad(shape.shearTurn or 0)
+	local windAng = atan2(cloud.windZ, cloud.windX)
+	local function leanAt(y)
+		local h = clampf(y / max(height, 1), 0, 1)
+		local d = shear * y * (0.5 + 0.5 * h)
+		local ang = windAng + turn * h
+		return cos(ang) * d, sin(ang) * d
+	end
+	if shear > 0 then
+		for _, p in ipairs(cloud.puffs) do
+			if p.role ~= "under" then
+				local dx, dz = leanAt(p.ly)
+				p.lx, p.lz = p.lx + dx, p.lz + dz
+			end
+		end
+	end
+	-- Entrainment and shear shed ragged fragments off the edge and top that stream away downwind
+	local fragments = floor(count * phys.Fragments * (0.4 + 3 * shear) + 0.5)
+	for _ = 1, fragments do
+		local r = a * (0.07 + 0.08 * rng())
+		local ly = max(height * (0.3 + 0.65 * rng()), r)
+		local lax, laz = leanAt(ly)
+		local reach = a * (0.85 + 1.2 * rng())
+		local across = (rng() - 0.5) * a * 0.9
+		addPuff(cloud, {
+			sheet = false, tex = "cumulus_erode", lx = lax + cloud.windX * reach - cloud.windZ * across, ly = ly, lz = laz + cloud.windZ * reach + cloud.windX * across,
+			r = r, rotRange = 180, dens = 0.45 + 0.2 * rng(), bodyOpacity = Config.Clouds.BodyOpacity, role = "wisp",
+		})
+	end
+	if shape.anvil then
+		local topY = height * (shape.stable or 0.93)
+		local lax, laz = leanAt(topY)
+		local stretch = shape.anvilStretch or 1
+		-- The outflow spreads at the tropopause and the upper level wind drags it downwind: each sheet sits further
+		-- along the wind and is thinner than the one before
+		for k = 1, 4 do
+			local size = between(rng, { 1500, 2300 })
+			local off = size * 0.18 * (0.6 + 0.4 * rng()) + (k - 1) * size * 0.15 * stretch
+			local tau = 18 * (1 - 0.2 * (k - 1))
+			addPuff(cloud, {
+				sheet = true, tex = "cumulonimbus_anvil", lx = lax + cloud.windX * off, ly = topY + (k - 1) * 22 + rng() * 10, lz = laz + cloud.windZ * off,
+				r = size * EXTENT.cumulonimbus_anvil * 0.5, rotDeg = cloud.windDeg + between(rng, { -14, 14 }), dens = 0.92 - 0.12 * (k - 1),
+				tauVis = tau, tauSun = tau, thick = 60, bodyOpacity = 0.92, mix = 0.1, role = "anvil",
+			})
+		end
+		-- Thin sheets of ice crystals stretched far downwind
+		for k = 1, 2 do
+			local size = between(rng, { 1800, 2600 })
+			local off = size * (0.22 + 0.16 * k) * (0.6 + 0.4 * stretch)
+			addPuff(cloud, {
+				sheet = true, tex = "cirrostratus_veil", lx = lax + cloud.windX * off, ly = topY + 60 + k * 25, lz = laz + cloud.windZ * off,
+				r = size * EXTENT.cirrostratus_veil * 0.5, rotDeg = cloud.windDeg + between(rng, { -18, 18 }), dens = 0.75 - 0.1 * k,
+				tauVis = 1.4, tauSun = 0.25, thick = 0, bodyOpacity = 0, scatterBoost = 5, mix = 0.1, role = "sheet",
+			})
+		end
+		-- Mammatus pouches hanging under the anvil
+		for _ = 1, 6 do
+			local ang = rng() * TWO_PI
+			local rho = a * (1.1 + rng() * 1.4)
+			addPuff(cloud, {
+				sheet = false, tex = "cumulus_erode", lx = lax + cos(ang) * rho + cloud.windX * 260, ly = topY - 40 - rng() * 50, lz = laz + sin(ang) * rho + cloud.windZ * 260,
+				r = a * (0.18 + 0.1 * rng()), rotRange = 180, dens = 0.55, bodyOpacity = Config.Clouds.BodyOpacity, role = "wisp",
+			})
+		end
+	end
+end
+
+-- A patch of flat sheets (stratus, stratocumulus, altocumulus, cirrus, cirrostratus)
+local function genSheets(cloud, rng, spec)
+	local settings = Config.Clouds
+	local count = floor(between(rng, spec.patch) + 0.5)
+	-- Wind shear drags layer cloud into streaks: a patch spreads further along the wind than across it
+	local stretch = spec.stretch or 1
+	for i = 1, count do
+		local size = between(rng, spec.size)
+		local tex = spec.tex[floor(rng() * #spec.tex) + 1]
+		local ext = EXTENT[tex] or 0.9
+		local along = (rng() - 0.5) * spec.spread * 2 * stretch
+		local across = (rng() - 0.5) * spec.spread * 2 / stretch
+		addPuff(cloud, {
+			sheet = true, tex = tex, lx = cloud.windX * along - cloud.windZ * across, ly = (rng() - 0.5) * spec.jitterY, lz = cloud.windZ * along + cloud.windX * across,
+			r = size * ext * 0.5, rotDeg = cloud.windDeg + between(rng, { -spec.rotation, spec.rotation }), dens = spec.dens * (0.85 + 0.15 * rng()),
+			tauVis = spec.tauVis, tauSun = spec.tauSun, thick = spec.thick, bodyOpacity = spec.opacity, scatterBoost = spec.boost or 1, mix = spec.mix or 0, role = "sheet",
+		})
+	end
+end
+
+-- Static data derived from the finished puff list: arrays for the tight loops, bounds, height fractions, ambient occlusion
+local function finalizeCloud(cloud)
+	local puffs = cloud.puffs
+	local n = #puffs
+	local top = 1
+	local boundR = 1
+	for _, p in ipairs(puffs) do
+		local reach = sqrt(p.lx * p.lx + p.lz * p.lz) + p.r
+		if reach > boundR then boundR = reach end
+		local t = p.ly + (p.sheet and 0 or p.r)
+		if t > top then top = t end
+	end
+	cloud.count = n
+	cloud.height = top
+	cloud.boundR = boundR
+	cloud.boundRad = sqrt(boundR * boundR + top * top * 0.25)
+	local ax, ay, az, ar, ad = {}, {}, {}, {}, {}
+	local sheets, sheetTau = {}, {}
+	local solid = 0
+	-- Core of the cloud (centre and radius without the fragments), to tell edge puffs from interior ones
+	local phys = Config.Clouds.Physics
+	local ccx, ccz, cn = 0, 0, 0
+	for _, p in ipairs(puffs) do
+		if not p.sheet and p.role ~= "wisp" then
+			ccx, ccz, cn = ccx + p.lx, ccz + p.lz, cn + 1
+		end
+	end
+	if cn > 0 then ccx, ccz = ccx / cn, ccz / cn end
+	local coreR = 1
+	for _, p in ipairs(puffs) do
+		if not p.sheet and p.role ~= "wisp" then
+			local ex, ez = p.lx - ccx, p.lz - ccz
+			local reach = sqrt(ex * ex + ez * ez) + p.r * 0.5
+			if reach > coreR then coreR = reach end
+		end
+	end
+	for i, p in ipairs(puffs) do
+		ax[i], ay[i], az[i], ar[i] = p.lx, p.ly, p.lz, p.r
+		p.h = clampf(p.ly / top, 0, 1)
+		p.hasBody = (p.bodyOpacity or 0) > 0
+		p.phase = (i * 2.399963) % TWO_PI
+		-- Turbulent mixing acts on exposed puffs: dry air erodes edges and tops (entrainment), and eddies make pockets
+		-- condense and evaporate. Opacity and size only, the lighting inputs above are not affected.
+		p.eddyRate = TWO_PI / lerp(phys.PulsePeriod[1], phys.PulsePeriod[2], (i * 0.7548777) % 1)
+		if p.sheet then
+			p.eddyAmp = p.mix or 0
+			p.erode = 1
+		else
+			local ex, ez = p.lx - ccx, p.lz - ccz
+			local radial = sqrt(ex * ex + ez * ez) / coreR
+			local edge = 1
+			if p.role ~= "wisp" then
+				edge = max(smooth(0.45, 0.95, radial), 0.8 * smooth(0.72, 1, p.h))
+			end
+			p.eddyAmp = phys.PulseAmount * edge
+			p.erode = 1 - phys.EdgeErosion * edge * (p.role == "wisp" and 0.4 or 1)
+		end
+		if p.sheet then
+			ad[i] = 0
+			-- The flat underside never shades anything above it, so it is not a shadow caster
+			if p.role ~= "under" then
+				sheets[#sheets + 1] = i
+				sheetTau[i] = p.tauSun
+			end
+		else
+			ad[i] = p.dens
+			solid = solid + 1
+		end
+	end
+	cloud.ax, cloud.ay, cloud.az, cloud.ar, cloud.ad = ax, ay, az, ar, ad
+	cloud.sheets = #sheets > 0 and sheets or nil
+	cloud.sheetTau = sheetTau
+	cloud.sheetOnly = solid == 0
+	cloud.tauNew = table.create and table.create(n, 0) or {}
+	local kappa = Config.Clouds.Extinction
+	for i, p in ipairs(puffs) do
+		if p.sheet and p.role ~= "under" then
+			p.tauUp = 0
+			p.tauL = 0
+			p.hasLight = true
+		else
+			p.tauUp = computeTau(cloud, i, 0, 1, 0, kappa)
+			p.tauL = p.tauUp * 0.7
+			-- Deep interior puffs never receive visible direct light, so they skip the additive layer entirely
+			local radial = sqrt(p.lx * p.lx + p.lz * p.lz) / max(cloud.boundR, 1)
+			p.hasLight = not (p.tauUp > 9 and radial < 0.45 and p.h < 0.8)
+		end
+	end
+end
+
+local function newEmitter(asset, sheet, additive)
+	local settings = Config.Clouds
+	local flat = (sheet and not settings.SheetsAsBillboards) or (not sheet and not settings.PuffsFacingCamera)
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Texture = asset
+	emitter.Enabled = false
+	emitter.Rate = 0
+	emitter.Lifetime = NumberRange.new(PARTICLE_LIFETIME)
+	emitter.Speed = NumberRange.new(flat and 0.002 or 0)
+	emitter.SpreadAngle = Vector2.new(0, 0)
+	emitter.LightEmission = additive and 1 or 0
+	emitter.LightInfluence = 0
+	emitter.LockedToPart = true
+	emitter.RotSpeed = NumberRange.new(0)
+	emitter.Acceleration = Vector3.zero
+	emitter.Size = NumberSequence.new(10)
+	emitter.Transparency = NumberSequence.new(1)
+	emitter.Color = ColorSequence.new(Color3.new(1, 1, 1))
+	emitter.Orientation = flat and Enum.ParticleOrientation.VelocityPerpendicular or Enum.ParticleOrientation.FacingCamera
+	if flat and not sheet then
+		-- Fixed puffs: the quad is perpendicular to the part's look direction, which is set per puff in createInstances
+		emitter.EmissionDirection = Enum.NormalId.Front
+	end
+	return emitter
+end
+
+local function emitOnce(emitter, size, transparency, color, rotation, zOffset)
+	emitter:Clear()
+	emitter.Size = NumberSequence.new(size)
+	emitter.Transparency = NumberSequence.new(transparency)
+	emitter.Color = ColorSequence.new(color)
+	emitter.Rotation = NumberRange.new(rotation)
+	emitter.ZOffset = zOffset
+	emitter:Emit(1)
+end
+
+function Clouds.new(presetName)
+	local settings = Config.Clouds
+	local self = setmetatable({}, Clouds)
+	self.ready = false
+	self.alive = true
+	self.assets = {}
+	self.clouds = {}
+	self.puffs = {}
+	self.placed = {}
+	self.ctx = {}
+	self.cursor = 0
+	self.shadowCloud = 1
+	self.driftTime = 0
+	self.sunVersion = 0
+	self.lastSunX, self.lastSunY, self.lastSunZ = 0, 0, 0
+	self.sunFactor = 1
+	self.fog = 0
+	self.fogColor = Color3.new(1, 1, 1)
+	self.preset = presetName or settings.Preset
+	self.moveParts = {}
+	self.moveFrames = {}
+	self.stats = { puffs = 0, active = 0, refreshes = 0 }
+	self.folder = track(Instance.new("Folder"))
+	self.folder.Name = "GeorgiaSkyClouds"
+	self.folder.Parent = Workspace
+	Cleanup.add(function()
+		self.alive = false
+	end)
+	task.spawn(function()
+		local ok, err = pcall(function()
+			self:load()
+			if self.alive then
+				self:build(self.preset)
+			end
+		end)
+		if not ok then
+			notify("Clouds failed to build: " .. tostring(err))
+		end
+	end)
+	return self
+end
+
+function Clouds:load()
+	local settings = Config.Clouds
+	pcall(function()
+		if not isfolder(settings.CacheFolder) then
+			makefolder(settings.CacheFolder)
+		end
+	end)
+	local missing = {}
+	for _, name in ipairs(settings.Files) do
+		local asset = resolveCloudAsset(name)
+		if asset then
+			self.assets[name] = asset
+		else
+			missing[#missing + 1] = name
+		end
+	end
+	if #missing > 0 then
+		notify("Cloud textures could not be loaded: " .. table.concat(missing, ", "))
+	end
+end
+
+-- Falls back to a similar texture when one failed to download
+local FALLBACK = {
+	cumulus_puff = { "cumulus_base", "cumulus_erode" },
+	cumulus_base = { "cumulus_puff", "cumulus_erode" },
+	cumulus_erode = { "cumulus_puff", "cumulus_base" },
+	cumulonimbus_anvil = { "stratus_veil", "stratocumulus_sheet", "cirrostratus_veil" },
+	stratocumulus_sheet = { "stratus_veil", "altocumulus_field" },
+	stratus_veil = { "stratocumulus_sheet", "cumulus_base" },
+	altocumulus_field = { "stratocumulus_sheet", "cumulus_base" },
+	cirrus_streaks = { "cirrostratus_veil" },
+	cirrostratus_veil = { "cirrus_streaks", "stratus_veil" },
+}
+
+function Clouds:assetFor(name)
+	local asset = self.assets[name]
+	if asset then
+		return asset, name
+	end
+	for _, other in ipairs(FALLBACK[name] or {}) do
+		if self.assets[other] then
+			return self.assets[other], other
+		end
+	end
+	return nil, name
+end
+
+function Clouds:createInstances(puff)
+	local settings = Config.Clouds
+	local asset, texName = self:assetFor(puff.tex)
+	if not asset then
+		return false
+	end
+	puff.tex = texName
+	local ext = EXTENT[texName] or 0.9
+	puff.size = 2 * puff.r / ext
+	local sheetFlat = puff.sheet and not settings.SheetsAsBillboards
+	if sheetFlat then
+		puff.rot = puff.rotDeg * settings.SheetRotationSign
+	else
+		puff.rot = puff.rotDeg or 0
+	end
+	if not puff.sheet and not settings.PuffsFacingCamera then
+		-- Fixed orientation, spread evenly over the sphere (golden spiral) so some puffs of a cloud face you from any side
+		local i = puff.index or 1
+		local ny = clampf(1 - 2 * ((i * 0.618034) % 1), -0.9, 0.9)
+		local ring = sqrt(1 - ny * ny)
+		local ang = i * 2.399963
+		local nx, nz = ring * cos(ang), ring * sin(ang)
+		puff.nx, puff.ny, puff.nz = nx, ny, nz
+		puff.rotCF = CFrame.lookAt(Vector3.zero, Vector3.new(nx, ny, nz))
+	end
+	local part = Instance.new("Part")
+	part.Name = "Puff"
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Locked = true
+	part.Transparency = 1
+	part.Size = Vector3.new(0.2, 0.2, 0.2)
+	part.CFrame = CFrame.new(0, -5e4, 0)
+	part.Parent = self.folder
+	puff.part = part
+	if puff.hasBody then
+		puff.bodyEmitter = newEmitter(asset, puff.sheet, false)
+		puff.bodyEmitter.Parent = part
+	end
+	if puff.hasLight then
+		local attachment = Instance.new("Attachment")
+		attachment.Name = "Light"
+		attachment.Parent = part
+		puff.lightAttachment = attachment
+		puff.lightEmitter = newEmitter(asset, puff.sheet, true)
+		puff.lightEmitter.Parent = attachment
+	end
+	puff.active = false
+	puff.emitTime = -1e9
+	puff.nextDue = 0
+	puff.fade = 0
+	puff.vis = 0
+	puff.ready = true
+	return true
+end
+
+function Clouds:addCloud(kind, seed)
+	local settings = Config.Clouds
+	local rng = newRng(seed)
+	local cloud = newCloud(kind)
+	local shape = settings.Shapes[kind]
+	if shape then
+		cloud.convective = true
+		genConvective(cloud, rng, shape)
+	else
+		genSheets(cloud, rng, settings.Sheets[kind])
+	end
+	-- Rotation range to a fixed rotation per puff
+	for _, p in ipairs(cloud.puffs) do
+		if p.rotRange then
+			p.rotDeg = (rng() * 2 - 1) * p.rotRange
+		end
+	end
+	finalizeCloud(cloud)
+	-- Place on the wrapped lattice, away from clouds of the same altitude band
+	local span = self.span
+	local half = self.half
+	local group = cloud.convective and "convective" or kind
+	local list = self.placed[group]
+	if not list then
+		list = {}
+		self.placed[group] = list
+	end
+	local spacing = cloud.convective and settings.Spacing.convective or settings.Spacing.layer
+	local homeX, homeZ = rng() * span, rng() * span
+	for _ = 1, 40 do
+		local hx, hz = rng() * span, rng() * span
+		local ok = true
+		for _, other in ipairs(list) do
+			local ddx = (hx - other.homeX + half) % span - half
+			local ddz = (hz - other.homeZ + half) % span - half
+			local need = (cloud.boundR + other.boundR) * spacing
+			if ddx * ddx + ddz * ddz < need * need then
+				ok = false
+				break
+			end
+		end
+		homeX, homeZ = hx, hz
+		if ok then
+			break
+		end
+	end
+	cloud.homeX, cloud.homeZ = homeX, homeZ
+	list[#list + 1] = cloud
+	for _, p in ipairs(cloud.puffs) do
+		if self:createInstances(p) then
+			self.puffs[#self.puffs + 1] = p
+		end
+	end
+	self.clouds[#self.clouds + 1] = cloud
+end
+
+function Clouds:build(presetName)
+	local settings = Config.Clouds
+	local preset = settings.Presets[presetName] or settings.Presets.Scattered
+	self.preset = presetName
+	-- A newer build (live preset change) cancels one that is still running
+	self.buildId = (self.buildId or 0) + 1
+	local buildId = self.buildId
+	self.span = 2 * (settings.FieldRadius + settings.WrapMargin)
+	self.half = self.span * 0.5
+	self.placed = {}
+	local order = { "humilis", "cumulus", "congestus", "cumulonimbus", "stratus", "stratocumulus", "altostratus", "altocumulus", "cirrostratus", "cirrus" }
+	local queue = {}
+	for _, kind in ipairs(order) do
+		local wanted = preset[kind]
+		if wanted then
+			local density = settings.Shapes[kind] and settings.Density or settings.LayerDensity
+			local n = floor(wanted * settings.Quality * density + 0.5)
+			if n < 1 and settings.Quality >= 0.3 then
+				n = 1
+			end
+			for _ = 1, n do
+				queue[#queue + 1] = { kind = kind, seed = settings.Seed + #queue * 7919 }
+			end
+		end
+	end
+	local t0 = clock()
+	for _, item in ipairs(queue) do
+		if not self.alive or self.buildId ~= buildId then
+			return
+		end
+		self:addCloud(item.kind, item.seed)
+		if clock() - t0 > settings.BuildBudget then
+			task.wait()
+			t0 = clock()
+		end
+	end
+	self.stats.puffs = #self.puffs
+	self.ready = true
+end
+
+-- Removes every cloud (used when _G.Clouds is set to false)
+function Clouds:destroy()
+	self.alive = false
+	self.ready = false
+	if self.folder then
+		self.folder:Destroy()
+	end
+end
+
+-- Swap the weather live: _G.CloudPreset = "Storm" (or _G.GeorgiaSkyPort.SetCloudPreset("Storm"))
+function Clouds:setPreset(name)
+	local settings = Config.Clouds
+	if not settings.Presets[name] then
+		notify("Unknown cloud preset: " .. tostring(name))
+		return false
+	end
+	self.ready = false
+	for _, cloud in ipairs(self.clouds) do
+		for _, p in ipairs(cloud.puffs) do
+			if p.part then
+				p.part:Destroy()
+			end
+		end
+	end
+	self.clouds, self.puffs, self.placed = {}, {}, {}
+	self.cursor, self.shadowCloud = 0, 1
+	task.spawn(function()
+		local ok, err = pcall(function()
+			self:build(name)
+		end)
+		if not ok then
+			notify("Clouds failed to build: " .. tostring(err))
+		end
+	end)
+	return true
+end
+
+-- Sun colour (illuminance, linear) at the cloud's real base and top altitude
+local function computeCloudLight(self, cloud, ctx)
+	ctx.sky:useAtmosphere(ctx.world)
+	local e0 = Atmos.E0
+	local planet = Atmos.R
+	local r0, g0, b0 = Atmos.sunTransmittance(0, planet + cloud.realBase, 0)
+	local r1, g1, b1 = Atmos.sunTransmittance(0, planet + cloud.realTop, 0)
+	cloud.sunR0, cloud.sunG0, cloud.sunB0 = e0 * r0, e0 * g0, e0 * b0
+	cloud.sunR1, cloud.sunG1, cloud.sunB1 = e0 * r1, e0 * g1, e0 * b1
+	cloud.lightVersion = self.sunVersion
+end
+
+local function skyDisplay(ctx, vx, vy, vz)
+	local r, g, b = ctx.sky:skyRadiance(ctx.world, vx, max(vy, 0.02), vz)
+	return exposeToDisplay(r, g, b, ctx.exposure)
+end
+
+function Clouds:refreshPuff(p, ctx, now)
+	local settings = Config.Clouds
+	local cloud = p.cloud
+	local wx, wy, wz = cloud.x + p.lx, cloud.baseY + p.ly, cloud.z + p.lz
+	local dx, dy, dz = wx - ctx.cx, wy - ctx.cy, wz - ctx.cz
+	local dist = sqrt(dx * dx + dy * dy + dz * dz)
+	local cheb = max(abs(dx), abs(dz))
+	local vis = 1 - smooth(ctx.fadeStart, ctx.fadeEnd, cheb + p.r * 0.7)
+	vis = vis * (1 - smooth(ctx.vStart, ctx.vEnd, abs(dy) + (p.sheet and 0 or p.r * 0.4)))
+	p.vis = vis
+	local near
+	if p.sheet then
+		near = smooth(settings.SheetNear[1], settings.SheetNear[2], abs(dy))
+	else
+		near = smooth(p.r * 0.22, p.r * 1.05, dist)
+		if p.rotCF then
+			local facing = abs(dx * p.nx + dy * p.ny + dz * p.nz) / max(dist, 1)
+			near = near * smooth(settings.PuffEdgeFade[1], settings.PuffEdgeFade[2], facing)
+		end
+	end
+	local fade = vis * near
+	if fade < 0.012 then
+		if p.active then
+			p.active = false
+			p.emitTime = -1e9
+			if p.bodyEmitter then p.bodyEmitter:Clear() end
+			if p.lightEmitter then p.lightEmitter:Clear() end
+		end
+		p.fade = 0
+		p.nextDue = now + 0.25
+		return
+	end
+	p.fade = fade
+	if cloud.lightVersion ~= self.sunVersion then
+		computeCloudLight(self, cloud, ctx)
+	end
+	local invd = 1 / max(dist, 1)
+	local vx, vy, vz = dx * invd, dy * invd, dz * invd
+	-- Far puffs are tiny on screen: the sunlit layer fades out and its light is folded into the body colour instead
+	local lodFade = 1 - smooth(settings.LightDistance * 0.55, settings.LightDistance, dist)
+	if not p.hasLight then lodFade = 0 end
+	local share = settings.BodyDirectShare + (0.94 - settings.BodyDirectShare) * (1 - lodFade)
+	-- Cosine between the view ray and the direction to the sun: positive = the sun is behind the cloud
+	local c = vx * ctx.sx + vy * ctx.sy + vz * ctx.sz
+	local f = p.h
+	local e0r, e0g, e0b = lerp(cloud.sunR0, cloud.sunR1, f), lerp(cloud.sunG0, cloud.sunG1, f), lerp(cloud.sunB0, cloud.sunB1, f)
+	local albedo = settings.Albedo
+	-- Lb: linear radiance painted into the alpha body. Lx: linear radiance of the additive sunlit layer on top.
+	local Lb_r, Lb_g, Lb_b, Lx_r, Lx_g, Lx_b
+	local lightScale, lightOffset, zSign = 1, 0, 1
+	if p.sheet and p.role ~= "under" then
+		local sunUp = max(ctx.sy, 0)
+		local mu = max(ctx.sy, 0.07)
+		local below = ctx.cy < wy
+		local kDir, kDif
+		if p.hasBody then
+			local rDir = reflectance(p.tauVis / mu)
+			local rDif = reflectance(p.tauVis * 1.66)
+			if below then
+				kDir, kDif = 1 - rDir, 1 - rDif
+			else
+				kDir, kDif = rDir, rDif
+			end
+		else
+			local boost = p.scatterBoost or 1
+			kDir = reflectance(p.tauVis * boost / mu)
+			kDif = reflectance(p.tauVis * boost * 1.66)
+		end
+		-- Thin layers scatter strongly forward: the bright aureole around the sun seen through cirrus or altocumulus
+		local thin = 1 - reflectance(p.tauVis / mu)
+		local fwd = 1 + 5 * smooth(0.55, 1, c) * thin
+		local dirScale = sunUp * INV_PI * kDir * fwd * albedo * settings.DirectGain
+		local dR, dG, dB = e0r * dirScale, e0g * dirScale, e0b * dirScale
+		local amb = kDif * albedo
+		local aR, aG, aB = ctx.ambR * amb, ctx.ambG * amb, ctx.ambB * amb
+		if not p.hasBody then
+			Lb_r, Lb_g, Lb_b = 0, 0, 0
+			Lx_r, Lx_g, Lx_b = aR * 0.9 + dR, aG * 0.9 + dG, aB * 0.9 + dB
+		else
+			Lb_r, Lb_g, Lb_b = aR + dR * share, aG + dG * share, aB + dB * share
+			Lx_r, Lx_g, Lx_b = dR * (1 - share), dG * (1 - share), dB * (1 - share)
+		end
+	else
+		local phase = cloudPhase(c)
+		local tau = p.tauL
+		local p1 = 1 + (phase - 1) * 0.5
+		local p2 = 1 + (phase - 1) * 0.25
+		-- Three octaves of multiple scattering: each is dimmer, reaches deeper and has a flatter phase function
+		local lsum = exp(-tau) * phase + 0.5 * exp(-0.5 * tau) * p1 + 0.25 * exp(-0.25 * tau) * p2 + settings.DirectFloor
+		local directScale = lsum * settings.DirectGain * INV_PI * albedo
+		local dR, dG, dB = e0r * directScale, e0g * directScale, e0b * directScale
+		-- Ambient: sky above (blocked by the cloud overhead) plus light bounced up from the ground into the underside
+		local visSky = exp(-0.28 * p.tauUp)
+		if visSky < 0.1 then visSky = 0.1 end
+		local under = clampf(1 - p.h * 1.7, 0, 1)
+		local bounce = (0.12 + 0.55 * under) * (1 - 0.6 * visSky)
+		local aR = (ctx.ambR * visSky + ctx.gndR * bounce) * albedo
+		local aG = (ctx.ambG * visSky + ctx.gndG * bounce) * albedo
+		local aB = (ctx.ambB * visSky + ctx.gndB * bounce) * albedo
+		Lb_r, Lb_g, Lb_b = aR + dR * share, aG + dG * share, aB + dB * share
+		Lx_r, Lx_g, Lx_b = dR * (1 - share), dG * (1 - share), dB * (1 - share)
+		-- The sunlit layer is a smaller copy pushed toward the sun. Sun behind the cloud: a slightly larger copy sits
+		-- behind the body and only its rim shows, which is the silver lining.
+		if not p.sheet then
+			if c > 0 then
+				local k = smooth(0.05, 0.85, c)
+				lightScale = 0.84 + 0.24 * k
+				lightOffset = 0.12 + 0.2 * k
+				zSign = -1
+			else
+				lightScale = 0.84
+				lightOffset = 0.16
+				zSign = 1
+			end
+		end
+	end
+	local exposure = ctx.exposure
+	local br, bg, bb = exposeToDisplay(Lb_r, Lb_g, Lb_b, exposure)
+	local xr, xg, xb = exposeToDisplay(Lx_r, Lx_g, Lx_b, exposure)
+	-- Aerial perspective: far cloud takes on the colour of the sky behind it
+	local haze = (1 - exp(-dist / settings.AerialDistance)) * settings.AerialStrength
+	if haze > 0.02 then
+		local sr, sg, sb = skyDisplay(ctx, vx, vy, vz)
+		br, bg, bb = lerp(br, sr, haze), lerp(bg, sg, haze), lerp(bb, sb, haze)
+		xr, xg, xb = xr * (1 - haze), xg * (1 - haze), xb * (1 - haze)
+	end
+	-- Condensation and evaporation: turbulent mixing thickens and thins pockets of cloud (opacity and size only)
+	local dens = p.dens * (p.erode or 1)
+	local pulse = 0
+	local eddyAmp = p.eddyAmp or 0
+	if eddyAmp > 0.001 then
+		local t = now * p.eddyRate + p.phase * 3.7
+		pulse = 0.6 * sin(t) + 0.4 * sin(t * 2.31 + p.phase)
+		dens = clampf(dens * (1 + eddyAmp * pulse), 0.04, 1)
+	end
+	local breath = 1 + settings.Breath * sin(now * 0.07 + p.phase) + settings.Physics.PulseSize * eddyAmp * pulse
+	local size = p.size * breath
+	local bodyT = 1
+	local bodyActive = false
+	if p.hasBody then
+		bodyT = 1 - clampf(fade * dens * p.bodyOpacity, 0, 1)
+		bodyActive = true
+	end
+	-- Additive layer colour: direct sunlight only, so it keeps the sun's hue instead of the difference of two tonemaps
+	local aR2, aG2, aB2 = 0, 0, 0
+	local lightT = 1
+	local lightActive = false
+	if p.hasLight then
+		local gain = settings.LightGain
+		aR2, aG2, aB2 = clampf(xr * gain, 0, 1), clampf(xg * gain, 0, 1), clampf(xb * gain, 0, 1)
+		local strength = (aR2 + aG2 + aB2) / 3
+		if strength > 0.012 and lodFade > 0.02 then
+			lightT = 1 - clampf(fade * dens * 0.95 * lodFade, 0, 1)
+			lightActive = true
+		end
+	end
+	-- Only touch the emitters when the look actually changed (or the particle is about to expire)
+	local changed = (now - p.emitTime) > MAX_EMIT_AGE or not p.active
+	if not changed then
+		if bodyActive and (abs(bodyT - p.aBT) > 0.025 or abs(br - p.aBR) > 0.012 or abs(bg - p.aBG) > 0.012 or abs(bb - p.aBB) > 0.012 or abs(size - p.aSize) > size * 0.01) then
+			changed = true
+		elseif lightActive ~= p.aLightActive then
+			changed = true
+		elseif lightActive and (abs(lightT - p.aLT) > 0.025 or abs(aR2 - p.aLR) > 0.012 or abs(aG2 - p.aLG) > 0.012 or abs(aB2 - p.aLB) > 0.012
+			or abs(lightScale - p.aLS) > 0.02 or abs(lightOffset - p.aLO) > 0.02 or zSign ~= p.aZ) then
+			changed = true
+		end
+	end
+	if changed then
+		p.active = true
+		p.emitTime = now
+		p.aSize, p.aBT, p.aBR, p.aBG, p.aBB = size, bodyT, br, bg, bb
+		p.aLightActive, p.aLT, p.aLR, p.aLG, p.aLB, p.aLS, p.aLO, p.aZ = lightActive, lightT, aR2, aG2, aB2, lightScale, lightOffset, zSign
+		if bodyActive then
+			emitOnce(p.bodyEmitter, size, bodyT, Color3.new(clampf(br, 0, 1), clampf(bg, 0, 1), clampf(bb, 0, 1)), p.rot, 0)
+		end
+		if p.lightEmitter then
+			if lightActive then
+				local off = Vector3.new(ctx.sx * lightOffset * p.r, ctx.sy * lightOffset * p.r, ctx.sz * lightOffset * p.r)
+				p.lightAttachment.Position = p.rotCF and p.rotCF:VectorToObjectSpace(off) or off
+				emitOnce(p.lightEmitter, size * lightScale, lightT, Color3.new(aR2, aG2, aB2), p.rot, zSign * p.r * 0.12)
+			else
+				p.lightEmitter:Clear()
+			end
+		end
+		self.stats.refreshes = self.stats.refreshes + 1
+	end
+	p.nextDue = now + clampf(dist / 2200, 0.08, 0.9) * (0.8 + 0.4 * ((p.index * 0.618) % 1))
+end
+
+function Clouds:refreshBatch(ctx, now)
+	local puffs = self.puffs
+	local n = #puffs
+	if n == 0 then
+		return
+	end
+	local settings = Config.Clouds
+	local deadline = clock() + settings.RefreshBudget
+	local processed = 0
+	local scanned = 0
+	local cursor = self.cursor
+	while scanned < n and processed < settings.MaxRefreshPerFrame do
+		cursor = cursor % n + 1
+		scanned = scanned + 1
+		local p = puffs[cursor]
+		if now >= p.nextDue and p.cloud.visible then
+			self:refreshPuff(p, ctx, now)
+			processed = processed + 1
+			if processed % 4 == 0 and clock() > deadline then
+				break
+			end
+		elseif now >= p.nextDue then
+			-- Cloud is outside the field: make sure nothing of it is left drawing
+			if p.active then
+				p.active = false
+				p.emitTime = -1e9
+				if p.bodyEmitter then p.bodyEmitter:Clear() end
+				if p.lightEmitter then p.lightEmitter:Clear() end
+			end
+			p.fade, p.vis = 0, 0
+			p.nextDue = now + 0.4
+		end
+	end
+	self.cursor = cursor
+end
+
+-- Re-trace each visible cloud's self shadows when the sun has moved; spread over frames by a time budget
+function Clouds:updateShadows(ctx)
+	local clouds = self.clouds
+	local count = #clouds
+	if count == 0 or ctx.sy < -0.05 then
+		return
+	end
+	local deadline = clock() + Config.Clouds.ShadowBudget
+	local kappa = Config.Clouds.Extinction
+	local sx, sy, sz = ctx.sx, ctx.sy, ctx.sz
+	local visited = 0
+	while visited < count do
+		if self.shadowCloud > count then
+			self.shadowCloud = 1
+		end
+		local cloud = clouds[self.shadowCloud]
+		if cloud.visible and not cloud.sheetOnly then
+			if not cloud.shadowBusy then
+				if sx * cloud.shSX + sy * cloud.shSY + sz * cloud.shSZ < SHADOW_STALE_DOT then
+					cloud.shadowBusy = true
+					cloud.shadowCursor = 0
+					cloud.shBX, cloud.shBY, cloud.shBZ = sx, sy, sz
+				end
+			end
+			if cloud.shadowBusy then
+				local n = cloud.count
+				local i = cloud.shadowCursor
+				local tauNew = cloud.tauNew
+				while i < n do
+					i = i + 1
+					tauNew[i] = computeTau(cloud, i, cloud.shBX, cloud.shBY, cloud.shBZ, kappa)
+					if clock() > deadline then
+						break
+					end
+				end
+				cloud.shadowCursor = i
+				if i >= n then
+					local puffs = cloud.puffs
+					local ax, ay, az, ar = cloud.ax, cloud.ay, cloud.az, cloud.ar
+					-- Smooth the lit fraction over neighbouring puffs so the shading flows across the cloud instead of
+					-- changing from one puff to the next
+					local lit = {}
+					for k = 1, n do
+						lit[k] = exp(-0.5 * tauNew[k])
+					end
+					for k = 1, n do
+						local pk = puffs[k]
+						if not pk.sheet or pk.role == "under" then
+							local sum, weight = lit[k], 1
+							for m = 1, n do
+								if m ~= k and (not puffs[m].sheet or puffs[m].role == "under") then
+									local ex, ey, ez = ax[m] - ax[k], ay[m] - ay[k], az[m] - az[k]
+									local reach = (ar[k] + ar[m]) * 0.85
+									local d2 = ex * ex + ey * ey + ez * ez
+									if d2 < reach * reach then
+										local w = 1 - sqrt(d2) / reach
+										sum = sum + lit[m] * w
+										weight = weight + w
+									end
+								end
+							end
+							local mean = sum / weight
+							if mean < 0.0001 then mean = 0.0001 end
+							pk.tauL = -2 * math.log(mean)
+						end
+					end
+					cloud.shSX, cloud.shSY, cloud.shSZ = cloud.shBX, cloud.shBY, cloud.shBZ
+					cloud.shadowBusy = false
+				else
+					return
+				end
+			end
+		end
+		self.shadowCloud = self.shadowCloud % count + 1
+		visited = visited + 1
+	end
+end
+
+-- Moves the clouds with the wind, wraps them around the camera and updates which ones are inside the field
+function Clouds:updatePositions(ctx, dt, world)
+	local settings = Config.Clouds
+	self.driftTime = self.driftTime + dt * min(world.timeSpeed or 1, settings.DriftTimeCap)
+	local span, half = self.span, self.half
+	local fieldR = ctx.fadeEnd
+	local parts, frames = self.moveParts, self.moveFrames
+	if table.clear then
+		table.clear(parts)
+		table.clear(frames)
+	else
+		for k = #parts, 1, -1 do
+			parts[k], frames[k] = nil, nil
+		end
+	end
+	local n = 0
+	local activeClouds = 0
+	for _, cloud in ipairs(self.clouds) do
+		local drift = cloud.speed * self.driftTime
+		local rx = (cloud.homeX + cloud.windX * drift - ctx.cx + half) % span - half
+		local rz = (cloud.homeZ + cloud.windZ * drift - ctx.cz + half) % span - half
+		cloud.x, cloud.z = ctx.cx + rx, ctx.cz + rz
+		local visible = max(abs(rx), abs(rz)) - cloud.boundR < fieldR
+			and abs(cloud.baseY - ctx.cy) - cloud.height < settings.VerticalLimit
+		cloud.visible = visible
+		if visible then
+			activeClouds = activeClouds + 1
+			local x, z, baseY = cloud.x, cloud.z, cloud.baseY
+			for _, p in ipairs(cloud.puffs) do
+				n = n + 1
+				parts[n] = p.part
+				local frame = CFrame.new(x + p.lx, baseY + p.ly, z + p.lz)
+				frames[n] = p.rotCF and (frame * p.rotCF) or frame
+			end
+		end
+	end
+	self.stats.active = activeClouds
+	if n > 0 then
+		local ok = pcall(function()
+			Workspace:BulkMoveTo(parts, frames, Enum.BulkMoveMode.FireCFrameChanged)
+		end)
+		if not ok then
+			for k = 1, n do
+				parts[k].CFrame = frames[k]
+			end
+		end
+	end
+end
+
+-- How much cloud sits on the ray to the sun (dims the real sunlight) and how deep inside cloud the camera is (fog)
+function Clouds:measure(ctx, dt, world)
+	local settings = Config.Clouds
+	local kappa = settings.Extinction
+	local ox, oy, oz = ctx.cx, ctx.cy, ctx.cz
+	local sx, sy, sz = ctx.sx, ctx.sy, ctx.sz
+	local sunUp = sy > 0.02
+	local tau = 0
+	local fogSum = 0
+	for _, cloud in ipairs(self.clouds) do
+		if cloud.visible then
+			local mx, my, mz = cloud.x, cloud.baseY + cloud.height * 0.5, cloud.z
+			local rx, ry, rz = mx - ox, my - oy, mz - oz
+			local rad2 = cloud.boundRad * cloud.boundRad
+			local centre2 = rx * rx + ry * ry + rz * rz
+			local onSun = false
+			if sunUp then
+				local t = rx * sx + ry * sy + rz * sz
+				if t > -cloud.boundRad and centre2 - t * t < rad2 then
+					onSun = true
+				end
+			end
+			local inside = centre2 < rad2 * 1.2
+			if onSun or inside then
+				for _, p in ipairs(cloud.puffs) do
+					local vis = p.vis
+					if vis > 0.02 then
+						local wx, wy, wz = cloud.x + p.lx, cloud.baseY + p.ly, cloud.z + p.lz
+						local rr = p.r
+						if p.sheet then
+							if onSun and sy > 0.03 then
+								local t = (wy - oy) / sy
+								if t > 0 then
+									local hx, hz = ox + sx * t - wx, oz + sz * t - wz
+									local d2 = hx * hx + hz * hz
+									if d2 < rr * rr then
+										tau = tau + p.tauSun * sqrt(1 - d2 / (rr * rr)) * p.dens * vis / max(sy, 0.12)
+									end
+								end
+							end
+							if inside and p.thick > 0 then
+								local vy = abs(wy - oy)
+								if vy < p.thick then
+									local hx, hz = wx - ox, wz - oz
+									local d2 = hx * hx + hz * hz
+									if d2 < rr * rr then
+										fogSum = fogSum + (1 - vy / p.thick) * (1 - d2 / (rr * rr)) * p.dens * vis
+									end
+								end
+							end
+						else
+							local px, py, pz = wx - ox, wy - oy, wz - oz
+							if onSun then
+								local tca = px * sx + py * sy + pz * sz
+								if tca > -rr then
+									local d2 = px * px + py * py + pz * pz - tca * tca
+									if d2 < rr * rr then
+										tau = tau + 2 * sqrt(rr * rr - d2) * p.dens * vis * kappa * (1 - 0.55 * d2 / (rr * rr))
+									end
+								end
+							end
+							if inside then
+								local d = sqrt(px * px + py * py + pz * pz)
+								if d < rr then
+									local q = 1 - d / rr
+									fogSum = fogSum + q * q * p.dens * vis
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	local sunTarget = 1
+	if sunUp then
+		sunTarget = exp(-settings.SunDimming * tau)
+	end
+	local fogTarget = 1 - exp(-fogSum * 2.4)
+	-- Quick to react when a cloud arrives, a little slower to clear
+	local kSun = 1 - exp(-dt / 0.4)
+	local kFog = 1 - exp(-dt / 0.45)
+	self.sunFactor = self.sunFactor + (sunTarget - self.sunFactor) * kSun
+	self.fog = self.fog + (fogTarget - self.fog) * kFog
+	world.cloudSun = self.sunFactor
+	world.cloudFog = self.fog
+	if self.fog > 0.002 then
+		-- Inside cloud everything is lit by the same diffuse light: sky ambient plus a share of the sun
+		local sunGround = ctx.sunGround
+		local share = 0.16 * max(ctx.sy, 0.05) * INV_PI * ctx.e0 * self.sunFactor
+		local r, g, b = exposeToDisplay(
+			(ctx.ambR + sunGround[1] * share) * settings.Albedo,
+			(ctx.ambG + sunGround[2] * share) * settings.Albedo,
+			(ctx.ambB + sunGround[3] * share) * settings.Albedo,
+			ctx.exposure
+		)
+		self.fogColor = Color3.new(clampf(r, 0, 1), clampf(g, 0, 1), clampf(b, 0, 1))
+		world.cloudFogColor = self.fogColor
+	else
+		world.cloudFogColor = nil
+	end
+end
+
+function Clouds:update(world, camera, skyController, dt, now)
+	if not self.ready then
+		return
+	end
+	local lut = skyController.lut
+	if not lut or not lut.ready then
+		return
+	end
+	local settings = Config.Clouds
+	local ctx = self.ctx
+	local position = camera.CFrame.Position
+	local e0 = Atmos.E0
+	ctx.cx, ctx.cy, ctx.cz = position.X, position.Y, position.Z
+	ctx.sx, ctx.sy, ctx.sz = world.sunX, world.sunY, world.sunZ
+	ctx.exposure = world.exposure
+	ctx.world, ctx.sky, ctx.e0 = world, skyController, e0
+	ctx.fadeEnd = settings.FieldRadius
+	ctx.fadeStart = settings.FieldRadius * settings.FadeStart
+	ctx.vEnd = settings.VerticalLimit
+	ctx.vStart = settings.VerticalLimit * 0.92
+	local context = lut.groundContext
+	local ground = lut.sunAtGround
+	ctx.sunGround = ground
+	ctx.ambR, ctx.ambG, ctx.ambB = context.ambientR + context.moonR, context.ambientG + context.moonG, context.ambientB + context.moonB
+	local sunUp = max(world.sunY, 0)
+	-- Light bounced up from the ground: sunlit ground plus the sky it sees, reflected at about 0.22
+	ctx.gndR = 0.22 * (e0 * ground[1] * sunUp * INV_PI + ctx.ambR)
+	ctx.gndG = 0.22 * (e0 * ground[2] * sunUp * INV_PI + ctx.ambG)
+	ctx.gndB = 0.22 * (e0 * ground[3] * sunUp * INV_PI + ctx.ambB)
+	if ctx.sx * self.lastSunX + ctx.sy * self.lastSunY + ctx.sz * self.lastSunZ < SUN_STALE_DOT then
+		self.sunVersion = self.sunVersion + 1
+		self.lastSunX, self.lastSunY, self.lastSunZ = ctx.sx, ctx.sy, ctx.sz
+	end
+	self:updatePositions(ctx, dt, world)
+	self:updateShadows(ctx)
+	self:refreshBatch(ctx, now)
+	self:measure(ctx, dt, world)
+end
+
+return Clouds
+end)()
+
+local function computeWorld(state, cameraPosition, deltaTime)
+	local world = {}
+	local hour = state.hour
+	world.hour = hour
+	world.sunX, world.sunY, world.sunZ, world.sunEl, world.sunAz = Astro.sunDirection(hour)
+	world.humidity, world.aerosol = Astro.humidityState(hour)
+	world.siderealDegrees = Astro.siderealAngle(hour)
+	world.moonX, world.moonY, world.moonZ, world.moonEl, world.moonPhase = Astro.moonAt(hour, world.siderealDegrees)
+	world.moonIntensity = Astro.moonIntensity(world.moonPhase, world.moonEl)
+	local target = Astro.exposureTarget(world.sunEl)
+	if state.exposureLog == nil then
+		state.exposureLog = target
+	else
+		local rate = target > state.exposureLog and 3.5 or 0.6
+		state.exposureLog = state.exposureLog + (target - state.exposureLog) * (1 - math.exp(-deltaTime / rate))
+	end
+	world.exposure = 2 ^ state.exposureLog
+	world.cameraHeight = math.max(1.7, cameraPosition.Y / STUDS_PER_METER)
+	local speed = Config.Speeds[state.speedIndex]
+	world.timeSpeed = state.playing and speed or 1
+	return world
+end
+
+local function start()
+	local camera = Workspace.CurrentCamera
+	if not camera then
+		notify("No CurrentCamera; aborting")
+		return
+	end
+	local state = {
+		hour = resolveStartTime(),
+		playing = Config.StartPlaying,
+		speedIndex = Config.StartSpeedIndex,
+		exposureLog = nil,
+	}
+	Astro.buildStars()
+	Atmos.buildMultiScatter()
+	local cameraPosition = camera.CFrame.Position
+	local world = computeWorld(state, cameraPosition, 0)
+	local skyController = SkyController.new(ImageFactory)
+	local skyReady = skyController.faceImages[1] ~= nil
+	local dome, sunQuad, moonQuad, haloQuad
+	if skyReady then
+		local sky = Config.Sky
+		local built, failure = pcall(function()
+			dome = Dome.build(Render.Faces, skyController.faceImages, skyController.faceSize, skyController.starImages, skyController.starSize)
+			local celestialDistance = sky.HalfSize * sky.CelestialDistanceFraction
+			sunQuad = Dome.buildQuad(dome.folder, "SunQuad", 2 * celestialDistance * math.tan(math.rad(sky.SunSpriteHalfAngle)), skyController.sunSprite.image, sky.SunSpriteSize)
+			moonQuad = Dome.buildQuad(dome.folder, "MoonQuad", 2 * celestialDistance * math.tan(math.rad(sky.MoonSpriteHalfAngle)), skyController.moonSprite.image, sky.MoonSpriteSize)
+			haloQuad = Dome.buildQuad(dome.folder, "HaloQuad", 2 * sky.HaloDistance * math.tan(math.rad(sky.HaloSpriteHalfAngle)), skyController.haloSprite.image, sky.HaloSpriteSize)
+		end)
+		if built then
+			skyController:renderNow(world, os.clock())
+		else
+			notify("Could not build the physical sky: " .. tostring(failure))
+			skyReady = false
+		end
+	else
+		notify("EditableImage is unavailable here, so the physical sky texture is disabled")
+	end
+	local lightingDriver
+	if Config.Lighting.Enabled then
+		lightingDriver = LightingDriver.new()
+	end
+	local hud
+	if Config.Hud.Enabled then
+		task.spawn(function()
+			hud = Hud.new(state)
+		end)
+	end
+	local lensFlare
+	if Config.LensFlare.Enabled then
+		task.spawn(function()
+			lensFlare = LensFlare.new()
+		end)
+	end
+	-- Cloud control: _G.Clouds (on/off) and _G.CloudPreset are checked every Config.Api.PollInterval seconds
+	local clouds
+	local cloudsOn = false
+	local presetFlagSeen
+	local lastPoll = 0
+	local activePreset
+	-- Case-insensitive preset lookup ("storm" -> "Storm")
+	local function resolvePreset(name)
+		if type(name) ~= "string" then
+			return nil
+		end
+		local lowered = string.lower(name)
+		for key in pairs(Config.Clouds.Presets) do
+			if string.lower(key) == lowered then
+				return key
+			end
+		end
+		return nil
+	end
+	local function applyClouds(on)
+		if on == cloudsOn then
+			return
+		end
+		cloudsOn = on
+		if on then
+			task.spawn(function()
+				clouds = Clouds.new(activePreset)
+			end)
+		elseif clouds then
+			local old = clouds
+			clouds = nil
+			old:destroy()
+		end
+	end
+	local function applyPreset(name)
+		local resolved = resolvePreset(name)
+		if not resolved then
+			notify("Unknown cloud preset: " .. tostring(name))
+			return false
+		end
+		activePreset = resolved
+		if clouds and clouds.preset ~= resolved then
+			clouds:setPreset(resolved)
+		end
+		return true
+	end
+	local function pollExternal()
+		local presetFlag = readExternal(Config.Api.CloudPresetFlag)
+		if presetFlag ~= presetFlagSeen then
+			presetFlagSeen = presetFlag
+			if presetFlag ~= nil then
+				applyPreset(presetFlag)
+			end
+		end
+		local cloudsFlag = readExternal(Config.Api.CloudsFlag)
+		if type(cloudsFlag) ~= "boolean" then
+			cloudsFlag = Config.Clouds.Enabled
+		end
+		applyClouds(cloudsFlag)
+	end
+	activePreset = resolvePreset(Config.Clouds.Preset)
+	pollExternal()
+	local previousClock = os.clock()
+	local function step()
+		local now = os.clock()
+		local deltaTime = math.min(now - previousClock, 0.1)
+		previousClock = now
+		if now - lastPoll >= Config.Api.PollInterval then
+			lastPoll = now
+			pollExternal()
+		end
+		local currentCamera = Workspace.CurrentCamera
+		if not currentCamera then
+			return
+		end
+		local speed = Config.Speeds[state.speedIndex]
+		if state.playing then
+			state.hour = (state.hour + deltaTime * speed / 3600) % 24
+		end
+		local position = currentCamera.CFrame.Position
+		local currentWorld = computeWorld(state, position, deltaTime)
+		if skyReady then
+			dome.follow(position)
+			local sunDirection = Vector3.new(currentWorld.sunX, currentWorld.sunY, currentWorld.sunZ)
+			local moonDirection = Vector3.new(currentWorld.moonX, currentWorld.moonY, currentWorld.moonZ)
+			local celestialDistance = Config.Sky.HalfSize * Config.Sky.CelestialDistanceFraction
+			sunQuad.place(position, sunDirection, celestialDistance)
+			moonQuad.place(position, moonDirection, celestialDistance)
+			haloQuad.place(position, sunDirection, Config.Sky.HaloDistance)
+			skyController:update(currentWorld, now)
+			sunQuad.setVisible(skyController.sunSprite.hasImage == true and currentWorld.sunEl > -2.5)
+			moonQuad.setVisible(skyController.moonSprite.hasImage == true and currentWorld.moonIntensity > 0)
+			haloQuad.setVisible(skyController.haloSprite.hasImage == true and currentWorld.sunEl > -1 and skyController.haloStrength > 0.01)
+			dome.setStarsVisible(Config.Sky.StarsEnabled and skyController.starState.baked and currentWorld.sunEl < 7)
+		end
+		if clouds and clouds.ready and skyReady then
+			-- Before the lighting driver: sets currentWorld.cloudSun / cloudFog / cloudFogColor
+			local cloudsOk, cloudsError = pcall(clouds.update, clouds, currentWorld, currentCamera, skyController, deltaTime, now)
+			if not cloudsOk then
+				clouds.ready = false
+				notify("Clouds stopped: " .. tostring(cloudsError))
+			end
+		end
+		if lightingDriver and skyReady then
+			lightingDriver:update(currentWorld, skyController, now)
+		end
+		if hud then
+			hud:update(currentWorld, now)
+		end
+		if lensFlare and lensFlare.ready then
+			lensFlare:update(currentWorld, currentCamera, skyController, deltaTime, dome and dome.folder or nil)
+		end
+		local port = sharedEnvironment.GeorgiaSkyPort
+		if port then
+			port.World = currentWorld
+			port.Sky = skyController
+			port.Lighting = lightingDriver
+			port.LensFlare = lensFlare
+			port.Clouds = clouds
+		end
+	end
+	RunService:BindToRenderStep("GeorgiaSkyStep", Enum.RenderPriority.Camera.Value + 1, step)
+	Cleanup.add(function()
+		RunService:UnbindFromRenderStep("GeorgiaSkyStep")
+	end)
+	-- Public API: plain functions (call with a dot), reachable as _G.GeorgiaSkyPort.<Name>(...)
+	local api
+	api = {
+		Destroy = function()
+			Cleanup.run()
+			if _G.GeorgiaSkyPort == api then
+				_G.GeorgiaSkyPort = nil
+			end
+			if sharedEnvironment.GeorgiaSkyPort == api then
+				sharedEnvironment.GeorgiaSkyPort = nil
+			end
+		end,
+		-- Time
+		Pause = function()
+			state.playing = false
+		end,
+		Play = function()
+			state.playing = true
+		end,
+		TogglePlay = function()
+			state.playing = not state.playing
+			return state.playing
+		end,
+		SetPlaying = function(playing)
+			state.playing = playing and true or false
+		end,
+		IsPlaying = function()
+			return state.playing
+		end,
+		-- Hours 0-24 (number) or "H:MM"
+		SetTime = function(hour)
+			if type(hour) == "string" then
+				local h, m = string.match(hour, "^(%d+):(%d+)$")
+				hour = h and (tonumber(h) + tonumber(m) / 60) or nil
+			end
+			if type(hour) ~= "number" or hour ~= hour then
+				notify("SetTime expects hours (0-24) or \"H:MM\"")
+				return false
+			end
+			state.hour = hour % 24
+			return true
+		end,
+		GetTime = function()
+			return state.hour
+		end,
+		-- Speed multiplier from Config.Speeds (1, 60, 600)
+		SetSpeed = function(multiplier)
+			for index, value in ipairs(Config.Speeds) do
+				if value == multiplier then
+					state.speedIndex = index
+					return true
+				end
+			end
+			notify("SetSpeed: " .. tostring(multiplier) .. " is not in Config.Speeds")
+			return false
+		end,
+		SetSpeedIndex = function(index)
+			if type(index) == "number" and Config.Speeds[index] then
+				state.speedIndex = index
+				return true
+			end
+			return false
+		end,
+		GetSpeed = function()
+			return Config.Speeds[state.speedIndex]
+		end,
+		-- Clouds
+		SetClouds = function(on)
+			writeExternal(Config.Api.CloudsFlag, on and true or false)
+			pollExternal()
+		end,
+		GetClouds = function()
+			return cloudsOn
+		end,
+		SetCloudPreset = function(name)
+			if not applyPreset(name) then
+				return false
+			end
+			presetFlagSeen = activePreset
+			writeExternal(Config.Api.CloudPresetFlag, activePreset)
+			return true
+		end,
+		GetCloudPreset = function()
+			return activePreset
+		end,
+		GetCloudPresets = function()
+			local names = {}
+			for key in pairs(Config.Clouds.Presets) do
+				names[#names + 1] = key
+			end
+			table.sort(names)
+			return names
+		end,
+		State = state,
+		Config = Config,
+	}
+	_G.GeorgiaSkyPort = api
+	sharedEnvironment.GeorgiaSkyPort = api
+end
+
+start()
