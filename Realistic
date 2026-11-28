@@ -178,6 +178,13 @@ local Config = {
 		LayerDensity = 1.5,
 		-- How far apart clouds are placed, as a fraction of their combined radius (lower = clustered closer together)
 		Spacing = { convective = 0.5, layer = 0.2 },
+		-- How strongly each kind of cloud gathers where the air favours it (0 = scattered evenly at random, 1 = only in
+		-- the favoured zones). Convective clouds line up in streets along the wind and cluster with clear gaps between;
+		-- layer clouds gather in broad patches and bands.
+		Organise = { convective = 0.8, stratus = 0.3, stratocumulus = 0.6, altostratus = 0.3, altocumulus = 0.7, cirrostratus = 0.3, cirrus = 0.6 },
+		-- Puff budget multiplier for convective clouds. Each cloud is built from this many puffs: more puffs means finer
+		-- cauliflower detail and a higher cost per cloud. Lower it (or Density) on weak machines.
+		Detail = 1,
 		CacheFolder = "GeorgiaSkyClouds",
 		CacheVersion = 1,
 		BaseUrl = "https://raw.githubusercontent.com/NetlessScripter/Clouds/refs/heads/main/",
@@ -285,15 +292,17 @@ local Config = {
 			cirrostratus = { baseY = 3550, realBase = 8500, realTop = 8700, speed = 13, veer = 22 },
 			cirrus = { baseY = 3650, realBase = 9500, realTop = 9700, speed = 17, veer = 28 },
 		},
-		-- Convective clouds are built from overlapping puffs. width / height / count are { min, max }.
-		-- shear: studs the cloud leans downwind per stud of height (wind changes with height), shearTurn: degrees the wind
-		-- turns from base to top. stable: height fraction of a stable layer where rising air stalls and the dome flattens
-		-- and fans out sideways (fan = how far). anvil: spread into an anvil there, anvilStretch: how far it is dragged downwind.
+		-- Convective clouds are families of turrets (thermals) rising from one flat base. width / height / count are
+		-- { min, max }; count is the puff budget before Detail. turrets: { min, max } thermals per cloud, shoulder: height
+		-- fraction of the widest part of a dome, bump: chance of smaller lobes on each lobe, flat: how flat the top is.
+		-- towering: tall columns instead of domes. shear: studs the cloud leans downwind per stud of height (wind changes
+		-- with height), shearTurn: degrees the wind turns from base to top. anvil: spread into an anvil at the height
+		-- fraction stable, anvilStretch: how far the anvil is dragged downwind.
 		Shapes = {
-			humilis = { width = { 520, 900 }, height = { 140, 240 }, count = { 9, 13 }, flat = 1.7, shear = 0.06, stable = 0.85, fan = 0.2 },
-			cumulus = { width = { 650, 1100 }, height = { 380, 640 }, count = { 18, 26 }, flat = 1, shear = 0.12, shearTurn = 6, stable = 0.88, fan = 0.25 },
-			congestus = { width = { 480, 720 }, height = { 900, 1400 }, count = { 28, 38 }, towering = true, shear = 0.3, shearTurn = 14, stable = 0.9, fan = 0.35 },
-			cumulonimbus = { width = { 650, 850 }, height = { 1500, 1850 }, count = { 56, 70 }, towering = true, anvil = true, shear = 0.28, shearTurn = 20, stable = 0.93, fan = 0.45, anvilStretch = 1.6 },
+			humilis = { width = { 520, 900 }, height = { 140, 240 }, count = { 12, 17 }, turrets = { 1, 3 }, shoulder = { 0.25, 0.4 }, flat = 1.7, bump = 0.35, shear = 0.06 },
+			cumulus = { width = { 650, 1100 }, height = { 380, 640 }, count = { 24, 33 }, turrets = { 2, 4 }, shoulder = { 0.3, 0.45 }, flat = 1.25, bump = 0.55, shear = 0.12, shearTurn = 6 },
+			congestus = { width = { 480, 720 }, height = { 900, 1400 }, count = { 34, 45 }, turrets = { 2, 3 }, towering = true, bump = 0.5, shear = 0.3, shearTurn = 14 },
+			cumulonimbus = { width = { 650, 850 }, height = { 1500, 1850 }, count = { 62, 78 }, turrets = { 3, 4 }, towering = true, anvil = true, bump = 0.45, shear = 0.28, shearTurn = 20, stable = 0.93, anvilStretch = 1.6 },
 		},
 		-- Layer clouds are patches of flat sheets. size = { min, max } width, patch = { min, max } sheets per patch,
 		-- spread = how far sheets of one patch wander from its centre, rotation = degrees of scatter around the wind.
@@ -302,13 +311,15 @@ local Config = {
 		-- boost: extra scattering efficiency for thin ice cloud.
 		-- stretch: wind shear drags the patch into streaks, it spreads this many times further along the wind than across it.
 		-- mix: strength of the slow thickening and thinning of each sheet (cloud-top cooling drives overturning in layers).
+		-- rows: "along" (rolls parallel to the wind) or "across" (billows across it) arranges the patch in parallel rows.
+		-- fall: degrees a cirrus streak curls from head to tail; the tail sinks, thins and widens downwind.
 		Sheets = {
 			stratus = { tex = { "stratus_veil" }, size = { 1500, 2400 }, patch = { 3, 5 }, spread = 900, jitterY = 40, rotation = 180, tauVis = 14, tauSun = 14, thick = 90, opacity = 0.95, dens = 0.9, stretch = 1, mix = 0.1 },
-			stratocumulus = { tex = { "stratocumulus_sheet" }, size = { 1100, 1800 }, patch = { 2, 4 }, spread = 800, jitterY = 50, rotation = 180, tauVis = 10, tauSun = 10, thick = 70, opacity = 0.95, dens = 0.9, stretch = 1, mix = 0.24 },
+			stratocumulus = { tex = { "stratocumulus_sheet" }, size = { 1100, 1800 }, patch = { 3, 5 }, rows = "along", spread = 800, jitterY = 50, rotation = 180, tauVis = 10, tauSun = 10, thick = 70, opacity = 0.95, dens = 0.9, stretch = 1, mix = 0.24 },
 			altostratus = { tex = { "stratus_veil" }, size = { 1800, 2800 }, patch = { 3, 4 }, spread = 1000, jitterY = 25, rotation = 20, tauVis = 6, tauSun = 2.2, thick = 30, opacity = 0.7, dens = 0.85, stretch = 1.5, mix = 0.1 },
-			altocumulus = { tex = { "altocumulus_field" }, size = { 1100, 1700 }, patch = { 2, 3 }, spread = 700, jitterY = 40, rotation = 35, tauVis = 4, tauSun = 1.2, thick = 40, opacity = 0.8, dens = 0.85, stretch = 1.3, mix = 0.2 },
+			altocumulus = { tex = { "altocumulus_field" }, size = { 1100, 1700 }, patch = { 3, 4 }, rows = "across", spread = 700, jitterY = 40, rotation = 35, tauVis = 4, tauSun = 1.2, thick = 40, opacity = 0.8, dens = 0.85, stretch = 1.3, mix = 0.2 },
 			cirrostratus = { tex = { "cirrostratus_veil" }, size = { 1700, 2500 }, patch = { 2, 3 }, spread = 800, jitterY = 20, rotation = 25, tauVis = 1.2, tauSun = 0.2, thick = 0, opacity = 0, dens = 0.8, boost = 5, stretch = 1.8, mix = 0.1 },
-			cirrus = { tex = { "cirrus_streaks", "cirrus_streaks", "cirrostratus_veil" }, size = { 1200, 2000 }, patch = { 2, 3 }, spread = 800, jitterY = 20, rotation = 28, tauVis = 0.5, tauSun = 0.08, thick = 0, opacity = 0, dens = 0.85, boost = 6, stretch = 2.4, mix = 0.12 },
+			cirrus = { tex = { "cirrus_streaks", "cirrus_streaks", "cirrostratus_veil" }, size = { 1200, 2000 }, patch = { 3, 4 }, fall = 26, spread = 800, jitterY = 20, rotation = 28, tauVis = 0.5, tauSun = 0.08, thick = 0, opacity = 0, dens = 0.85, boost = 6, stretch = 2.4, mix = 0.12 },
 		},
 	},
 }
@@ -3464,107 +3475,265 @@ local function newCloud(kind)
 	}
 end
 
--- A convective cloud: flat base, billowing dome made of overlapping lobed puffs, ragged edge wisps, a few cap puffs
+-- ---------------------------------------------------------------------------------------------------------------------
+-- Convective clouds (humilis, cumulus, congestus, cumulonimbus), built the way they grow.
+--   * Warm moist air rises in thermals. It cools at the dry adiabatic rate until it saturates, and every thermal in a
+--     field saturates at the same height, so all of them share one FLAT BASE.
+--   * Each thermal is a TURRET: a dome (or, in a strongly unstable atmosphere, a tall column) rising from that base. A cloud
+--     is a family of turrets of different ages. The youngest is the tallest and has crisp, sharp edges. Older ones have
+--     stopped rising, sit lower, are eaten away by dry air and get carried downwind by the shear.
+--   * Turbulent mixing at the surface of a turret makes it billow: lobes on lobes, the cauliflower look. So the puffs are
+--     laid on the SURFACE of each turret (the inside of a cloud is never seen), their faces turned outward, and smaller
+--     bumps grow on the larger ones. A few big puffs inside keep the cloud opaque and give it shadow casting mass.
+--   * Cumulonimbus: cauliflower tower that turns smooth and fibrous where it freezes, an overshooting top, an anvil
+--     dragged downwind by the upper wind with mammatus hanging under it, and a stair of lower flanking towers.
+-- ---------------------------------------------------------------------------------------------------------------------
+
+-- Radius of a turret at height fraction t (0 = flat base, 1 = top)
+local function turretRadius(tu, t)
+	local R = tu.R
+	if tu.towering then
+		-- Tall updraft column that widens as it climbs, closed by a rounded crown
+		local body = (0.74 + 0.26 * smooth(0, 0.6, t)) * (1 + tu.pulseAmp * (sin(pi * tu.pulseN * t + tu.pulsePh) ^ 2 - 0.5)) * (1 + tu.flare * smooth(0.5, 0.92, t))
+		if t <= tu.crownAt then
+			return R * body
+		end
+		local k = (t - tu.crownAt) / (1 - tu.crownAt)
+		return R * body * (1 - k ^ tu.crownP) ^ (1 / tu.crownP)
+	end
+	-- Dome: the base is a little narrower than the widest part (the bulge), then the top closes like a flattened ellipse
+	if t < tu.shoulder then
+		return R * (tu.baseW + (1 - tu.baseW) * sqrt(t / tu.shoulder))
+	end
+	local k = (t - tu.shoulder) / (1 - tu.shoulder)
+	return R * (1 - k ^ tu.crownP) ^ (1 / tu.crownP)
+end
+
+-- Side profile of a turret as a polyline with arc length and surface area (the flat base is left out of the area)
+local function turretProfile(tu)
+	local steps = 24
+	local pr, py, cum = {}, {}, { 0 }
+	for i = 1, steps + 1 do
+		local t = (i - 1) / steps
+		pr[i] = turretRadius(tu, t)
+		py[i] = t * tu.H
+	end
+	local area = 0
+	for i = 2, steps + 1 do
+		local dr, dy = pr[i] - pr[i - 1], py[i] - py[i - 1]
+		local seg = sqrt(dr * dr + dy * dy)
+		cum[i] = cum[i - 1] + seg
+		area = area + TWO_PI * 0.5 * (pr[i] + pr[i - 1]) * seg
+	end
+	tu.pr, tu.py, tu.cum, tu.steps = pr, py, cum, steps
+	tu.arc = cum[steps + 1]
+	tu.area = area
+end
+
+-- Point on the side profile at arc length a: radius, height, and the outward normal in the (radius, height) plane
+local function profileAt(tu, a)
+	local cum, pr, py = tu.cum, tu.pr, tu.py
+	local n = tu.steps + 1
+	local i = 2
+	while i < n and cum[i] < a do
+		i = i + 1
+	end
+	local seg = cum[i] - cum[i - 1]
+	local f = 0
+	if seg > 0 then
+		f = clampf((a - cum[i - 1]) / seg, 0, 1)
+	end
+	local dr, dy = pr[i] - pr[i - 1], py[i] - py[i - 1]
+	local len = sqrt(dr * dr + dy * dy)
+	if len < 1e-6 then len = 1e-6 end
+	return pr[i - 1] + dr * f, py[i - 1] + dy * f, dy / len, -dr / len
+end
+
+-- Outward facing direction with a little scatter, kept off the vertical so the card keeps a stable upright orientation
+local function faceNormal(rng, nx, ny, nz, scatter)
+	nx, ny, nz = nx + (rng() - 0.5) * scatter, ny + (rng() - 0.5) * scatter, nz + (rng() - 0.5) * scatter
+	ny = clampf(ny, -0.88, 0.88)
+	local l = sqrt(nx * nx + ny * ny + nz * nz)
+	if l < 1e-4 then return 1, 0, 0 end
+	return nx / l, ny / l, nz / l
+end
+
 local function genConvective(cloud, rng, shape)
-	local width = between(rng, shape.width)
-	local height = between(rng, shape.height)
-	local count = floor(between(rng, shape.count) + 0.5)
-	local a = width * 0.5
-	local towering = shape.towering
-	local flat = shape.flat or 1
-	local elong = 0.8 + rng() * 0.45
-	local yaw = rng() * TWO_PI
-	local cy, sy = cos(yaw), sin(yaw)
-	local function profile(u)
-		if towering then
-			return 0.5 + 0.5 * (1 - u ^ 1.7) ^ 0.5
-		end
-		return (1 - u ^ (2.2 * flat)) ^ 0.5 * (1 + 0.18 * sin(pi * min(u / 0.9, 1)))
-	end
-	local lowBelt = floor(count * 0.3)
-	for i = 1, count do
-		local u
-		if i <= lowBelt then
-			u = rng() * 0.14
-		else
-			u = rng() ^ 0.9
-		end
-		local outer = i > lowBelt and rng() < 0.55
-		local rho = a * profile(u)
-		if outer then
-			rho = rho * (0.62 + 0.38 * sqrt(rng()))
-		else
-			rho = rho * (rng() ^ 0.75)
-		end
-		local ang = rng() * TWO_PI
-		local px, pz = rho * cos(ang) * elong, rho * sin(ang) / elong
-		local lx, lz = px * cy - pz * sy, px * sy + pz * cy
-		local r
-		if towering then
-			r = a * (0.46 - 0.2 * u) * (0.8 + 0.55 * rng())
-		else
-			r = a * (0.36 - 0.16 * u) * (0.85 + 0.6 * rng())
-		end
-		if r < a * 0.1 then r = a * 0.1 end
-		local ly = u * height
-		if ly < r * 0.95 then ly = r * 0.95 end
-		local lobed = (outer and rng() < 0.7) or (u > 0.55 and rng() < 0.6)
-		addPuff(cloud, {
-			sheet = false, tex = lobed and "cumulus_puff" or "cumulus_base", lx = lx, ly = ly, lz = lz, r = r,
-			rotRange = lobed and 22 or 60, dens = 0.82 + 0.18 * rng(), bodyOpacity = Config.Clouds.BodyOpacity, role = "body",
-		})
-	end
-	for _ = 1, floor(count * 0.2) do
-		local u = 0.1 + rng() * 0.7
-		local ang = rng() * TWO_PI
-		local rho = a * profile(u) * (1 + 0.3 * rng())
-		local px, pz = rho * cos(ang) * elong, rho * sin(ang) / elong
-		addPuff(cloud, {
-			sheet = false, tex = "cumulus_erode", lx = px * cy - pz * sy, ly = u * height + 10, lz = px * sy + pz * cy,
-			r = a * (0.12 + 0.1 * rng()), rotRange = 180, dens = 0.5 + 0.15 * rng(), bodyOpacity = Config.Clouds.BodyOpacity, role = "wisp",
-		})
-	end
-	for _ = 1, max(2, floor(count * 0.12)) do
-		local u = 0.82 + rng() * 0.18
-		local ang = rng() * TWO_PI
-		local rho = a * profile(u) * 0.6 * rng()
-		local px, pz = rho * cos(ang) * elong, rho * sin(ang) / elong
-		local r = a * (0.16 + 0.08 * rng()) * (towering and 1.3 or 1)
-		addPuff(cloud, {
-			sheet = false, tex = "cumulus_puff", lx = px * cy - pz * sy, ly = u * height + r * 0.3, lz = px * sy + pz * cy,
-			r = r, rotRange = 22, dens = 0.9, bodyOpacity = Config.Clouds.BodyOpacity, role = "cap",
-		})
-	end
-	-- Flat dark underside
-	for _ = 1, 2 do
-		addPuff(cloud, {
-			sheet = true, tex = "cumulus_base", lx = (rng() - 0.5) * a * 0.3, ly = 2 + rng() * 3, lz = (rng() - 0.5) * a * 0.3,
-			r = a * (0.8 + 0.15 * rng()) * EXTENT.cumulus_base, rotDeg = rng() * 360, dens = 0.9, tauVis = 30, tauSun = 30,
-			thick = 0, bodyOpacity = 0.9, role = "under",
-		})
-	end
 	local phys = Config.Clouds.Physics
-	-- Stable layer: rising air stalls where the atmosphere stops being unstable and fans out sideways, so the dome
-	-- flattens and spreads instead of ending in a round top. Towering clouds with an anvil stall at the tropopause.
-	local stableY = shape.stable and height * shape.stable
-	if stableY then
-		local fan = shape.fan or 0.3
-		for _, p in ipairs(cloud.puffs) do
-			if not p.sheet and not (shape.anvil and p.role == "cap") then
-				local over = p.ly + p.r * 0.7 - stableY
-				if over > 0 then
-					local t = clampf(over / max(height - stableY + p.r, 1), 0, 1)
-					local k = 1 + fan * (0.35 + 0.65 * t)
-					p.lx, p.lz = p.lx * k, p.lz * k
-					p.ly = max(p.ly - over * 0.75, p.r)
+	local detail = Config.Clouds.Detail or 1
+	local towering = shape.towering
+	local anvil = shape.anvil
+	-- Size: small clouds are common and big ones rare, and a bigger cloud is also a taller one
+	local grow = rng() ^ 1.4
+	local width = lerp(shape.width[1], shape.width[2], grow)
+	local height = lerp(shape.height[1], shape.height[2], clampf(grow * 0.65 + rng() * 0.35, 0, 1))
+	local budget = between(rng, shape.count) * detail
+	local crownP = shape.crown or (2 + ((shape.flat or 1) - 1) * 0.8)
+	local nTur = floor(between(rng, shape.turrets or { 2, 3 }) + 0.5)
+	if nTur < 1 then nTur = 1 end
+
+	-- Layout. The spine runs roughly along the wind: wind shear stretches and tilts clouds that way. Young turrets grow on
+	-- the upwind side, old ones are left behind downwind.
+	local windAng = atan2(cloud.windZ, cloud.windX)
+	local spine = windAng + (rng() - 0.5) * 1.1
+	local sx, sz = cos(spine), sin(spine)
+	local cx, cz = -sz, sx
+	local Rmain = width * (towering and 0.34 or 0.27)
+	local turrets = {}
+	local function addTurret(u, v, R, H, age, flare)
+		local tall = towering and H > 2 * R
+		local tu = {
+			x = sx * u + cx * v, z = sz * u + cz * v, R = R, H = H, age = age,
+			towering = tall, crownP = tall and 2 or crownP, crownAt = 0.8,
+			shoulder = between(rng, shape.shoulder or { 0.3, 0.45 }), baseW = between(rng, { 0.8, 0.94 }),
+			-- A tall column grows in surges; each surge pushes out a bulge
+			pulseAmp = tall and 0.34 or 0, flare = flare or 0, pulseN = 2 + floor(rng() * 2), pulsePh = rng() * pi,
+		}
+		turretProfile(tu)
+		turrets[#turrets + 1] = tu
+		return tu
+	end
+	-- (bumps on the crown stand a little proud of the nominal height, so the tower is built slightly under it)
+	addTurret(0, 0, Rmain, height * (anvil and (shape.stable or 0.93) or 0.94), 0, anvil and 0.4 or 0)
+	for i = 2, nTur do
+		local bud = rng() < (anvil and 0.2 or 0.28)
+		local u, R, H, age
+		if anvil then
+			-- Flanking line: lower towers stepping down on the inflow (upwind) side
+			age = 0.15 + 0.35 * (i - 1) / max(nTur - 1, 1)
+			u = -(0.2 + 0.2 * (i - 1) + 0.12 * rng()) * width * 0.8
+			H = height * (0.62 - 0.14 * (i - 2) - 0.1 * rng())
+			R = Rmain * (0.62 - 0.08 * (i - 2) + 0.12 * rng())
+		elseif bud then
+			-- A new thermal starting to rise upwind of the main tower
+			age = 0.02 + 0.12 * rng()
+			u = -(0.2 + 0.18 * rng()) * width * (towering and 0.7 or 1)
+			H = height * (0.26 + 0.2 * rng())
+			R = Rmain * (0.42 + 0.22 * rng())
+		else
+			-- A stale turret: lower and narrower the older it is, further downwind
+			age = 0.3 + 0.6 * ((i - 2) / max(nTur - 2, 1)) * (0.7 + 0.3 * rng())
+			u = (0.12 + 0.4 * age) * width * (towering and 0.7 or 0.95) * (0.85 + 0.3 * rng())
+			H = height * (0.84 - 0.5 * age) * (0.9 + 0.2 * rng())
+			R = Rmain * (0.9 - 0.4 * age) * (0.9 + 0.2 * rng())
+		end
+		addTurret(u, (rng() - 0.5) * 0.7 * Rmain, R, H, age)
+	end
+
+	-- Puff spacing from the budget: the same density on every turret, so a big turret gets more puffs
+	local totalArea = 0
+	for _, tu in ipairs(turrets) do totalArea = totalArea + tu.area end
+	local surfaceCount = max(budget * 0.62, 4)
+	local spacing = sqrt(totalArea / surfaceCount)
+
+	-- shadow: how much of the puff's density counts as shadow casting mass. Surface puffs overlap one another, so
+	-- together they would count the same cloud volume several times over; they get a fraction, the inner mass the rest.
+	local function pushPuff(tex, x, y, z, r, rot, dens, role, nx, ny, nz, shadow)
+		local puff = addPuff(cloud, {
+			sheet = false, tex = tex, lx = x, ly = y, lz = z, r = r, rotDeg = rot, dens = dens, shadow = shadow,
+			bodyOpacity = Config.Clouds.BodyOpacity, role = role, nx = nx, ny = ny, nz = nz,
+		})
+		return puff
+	end
+
+	for ti, tu in ipairs(turrets) do
+		local age = tu.age
+		local rings = max(2, floor(tu.arc / spacing + 0.5))
+		for k = 1, rings do
+			local a = tu.arc * (k - 0.5) / rings
+			local r, y, nr, ny = profileAt(tu, a)
+			local t = y / tu.H
+			local m = 1
+			if r > spacing * 0.3 then
+				m = max(1, floor(TWO_PI * r / spacing + 0.5))
+			end
+			local phase = rng() * TWO_PI
+			for j = 1, m do
+				local th = phase + TWO_PI * (j - 1) / m + (rng() - 0.5) * TWO_PI / m * 0.55
+				if m == 1 and r <= spacing * 0.3 then th = rng() * TWO_PI end
+				local ct, st = cos(th), sin(th)
+				-- a tall column needs more overlap than a dome to stay in one piece
+				local rp = spacing * (tu.towering and 0.72 or 0.64) * (0.8 + 0.4 * rng())
+				if rng() < 0.15 then rp = rp * 1.25 end
+				if rp < width * 0.06 then rp = width * 0.06 end
+				-- the puff edge, not its centre, sits on the surface
+				local inset = rp * 0.3
+				local rr = max(r - inset * nr, 0)
+				local py = y - inset * ny
+				-- flat base: nothing hangs below the condensation level
+				if py < rp * 0.9 then py = rp * 0.9 end
+				local roll = rng()
+				local tex
+				if t < 0.22 then
+					tex = roll < 0.65 and "cumulus_base" or "cumulus_puff"
+				elseif age > 0.6 and roll < 0.2 then
+					tex = "cumulus_erode"
+				elseif towering and t > 0.7 and anvil and roll < 0.6 then
+					-- above the freezing level the crisp cauliflower turns smooth and fibrous
+					tex = "cumulus_base"
+				else
+					tex = roll < 0.62 and "cumulus_puff" or "cumulus_base"
+				end
+				local lobed = tex == "cumulus_puff"
+				local dens = (0.9 + 0.1 * rng()) * (1 - 0.18 * age)
+				if anvil and t > 0.7 and ti == 1 then dens = 0.97 end
+				local nx, ny2, nz = faceNormal(rng, nr * ct, ny, nr * st, 0.3)
+				local puff = pushPuff(tex, tu.x + rr * ct, py, tu.z + rr * st, rp, (rng() * 2 - 1) * (lobed and 18 or 40), dens, tex == "cumulus_erode" and "wisp" or "body", nx, ny2, nz, 0.3)
+				-- Bumps on the bump: entrainment makes the lobes of a growing turret billow at ever smaller scales
+				if t > 0.2 and rng() < (shape.bump or 0.5) * (1 - 0.6 * age) then
+					local rc = rp * (0.5 + 0.18 * rng())
+					local out = rp * (0.55 + 0.15 * rng())
+					local tx, tz = -st, ct
+					local slide = (rng() - 0.5) * rp * 0.7
+					local bx = tu.x + rr * ct + (nr * ct) * out + tx * slide
+					local bz = tu.z + rr * st + (nr * st) * out + tz * slide
+					local by = py + ny * out
+					local bnx, bny, bnz = faceNormal(rng, nr * ct, ny, nr * st, 0.4)
+					pushPuff("cumulus_puff", bx, max(by, rc * 0.9), bz, rc, (rng() * 2 - 1) * 20, 0.88 + 0.12 * rng(), "body", bnx, bny, bnz, 0.25)
 				end
 			end
 		end
+
+		-- Mass inside the turret: keeps it opaque and gives the lighting something to shadow with
+		local inner = (tu.towering and max(3, floor(tu.H / (tu.R * 1.3) + 0.5)) or 2) + floor(tu.arc / (spacing * 3))
+		for f = 1, inner do
+			local t = tu.towering and (0.15 + 0.7 * (f - 0.5) / inner) or (0.22 + 0.5 * (f - 0.5) / inner)
+			local r = turretRadius(tu, t) * 0.6
+			local ang = rng() * TWO_PI
+			local ox, oz = cos(ang) * r * 0.35, sin(ang) * r * 0.35
+			local nx, ny, nz = faceNormal(rng, cos(ang), 0, sin(ang), 0.6)
+			pushPuff("cumulus_base", tu.x + ox, max(t * tu.H, r * 0.9), tu.z + oz, r, rng() * 60 - 30, 0.95, "body", nx, ny, nz, 1)
+		end
+		-- The underside, seen from the ground: puffs with flat bottoms resting on the condensation level
+		if tu.R > Rmain * 0.35 then
+			local rb = tu.R * tu.baseW
+			local nb = 2 + floor(rb / max(spacing, 1) * 0.6)
+			local rpb = rb * 0.5
+			local off = TWO_PI * rng()
+			for q = 1, nb do
+				local ang = off + TWO_PI * (q - 1) / nb
+				local rr = rb * (0.3 + 0.35 * rng())
+				pushPuff("cumulus_base", tu.x + cos(ang) * rr, rpb * 0.9, tu.z + sin(ang) * rr, rpb, rng() * 120 - 60, 0.9, "body", 0, -0.8, 0, 0.5)
+			end
+		end
 	end
-	-- Wind shear: the wind changes with height, so the cloud leans downwind and its top turns with the wind aloft
+
+	-- Flat dark underside: the condensation level. A sheet under each of the wider turrets.
+	local nUnder = 0
+	for _, tu in ipairs(turrets) do
+		if tu.R > Rmain * 0.4 and nUnder < 3 then
+			nUnder = nUnder + 1
+			addPuff(cloud, {
+				sheet = true, tex = "cumulus_base", lx = tu.x, ly = 2 + rng() * 3, lz = tu.z,
+				r = tu.R * tu.baseW * 1.12 * EXTENT.cumulus_base, rotDeg = rng() * 360, dens = 0.9, tauVis = 30, tauSun = 30,
+				thick = 0, bodyOpacity = 0.9, role = "under",
+			})
+		end
+	end
+
+	-- Wind shear: the wind changes with height, so the whole cloud leans downwind and its top turns with the wind aloft
 	local shear = shape.shear or 0
 	local turn = rad(shape.shearTurn or 0)
-	local windAng = atan2(cloud.windZ, cloud.windX)
 	local function leanAt(y)
 		local h = clampf(y / max(height, 1), 0, 1)
 		local d = shear * y * (0.5 + 0.5 * h)
@@ -3579,72 +3748,145 @@ local function genConvective(cloud, rng, shape)
 			end
 		end
 	end
-	-- Entrainment and shear shed ragged fragments off the edge and top that stream away downwind
-	local fragments = floor(count * phys.Fragments * (0.4 + 3 * shear) + 0.5)
+
+	-- Entrainment and shear shed ragged remnants off the old turrets. They are left behind, downwind, thin and low.
+	local fragments = min(floor(budget * phys.Fragments * (0.5 + 3 * shear) + 0.5), 8)
 	for _ = 1, fragments do
-		local r = a * (0.07 + 0.08 * rng())
-		local ly = max(height * (0.3 + 0.65 * rng()), r)
+		local tu = turrets[1 + floor(rng() * #turrets)]
+		local r = width * (0.04 + 0.05 * rng())
+		local ly = max(tu.H * (0.25 + 0.5 * rng()), r)
 		local lax, laz = leanAt(ly)
-		local reach = a * (0.85 + 1.2 * rng())
-		local across = (rng() - 0.5) * a * 0.9
-		addPuff(cloud, {
-			sheet = false, tex = "cumulus_erode", lx = lax + cloud.windX * reach - cloud.windZ * across, ly = ly, lz = laz + cloud.windZ * reach + cloud.windX * across,
-			r = r, rotRange = 180, dens = 0.45 + 0.2 * rng(), bodyOpacity = Config.Clouds.BodyOpacity, role = "wisp",
-		})
+		local reach = tu.R * (1.1 + 1.6 * rng())
+		local across = (rng() - 0.5) * tu.R * 1.4
+		local nx, ny, nz = faceNormal(rng, (rng() - 0.5) * 0.9, -0.85, (rng() - 0.5) * 0.9, 0.2)
+		pushPuff("cumulus_erode", tu.x + lax + cloud.windX * reach - cloud.windZ * across, ly, tu.z + laz + cloud.windZ * reach + cloud.windX * across,
+			r, (rng() * 2 - 1) * 180, 0.42 + 0.2 * rng(), "wisp", nx, ny, nz, 0.4)
 	end
-	if shape.anvil then
-		local topY = height * (shape.stable or 0.93)
+	if anvil then
+		local main = turrets[1]
+		local topY = main.H * 0.97
 		local lax, laz = leanAt(topY)
+		local ax0, az0 = main.x + lax, main.z + laz
 		local stretch = shape.anvilStretch or 1
-		-- The outflow spreads at the tropopause and the upper level wind drags it downwind: each sheet sits further
-		-- along the wind and is thinner than the one before
+		-- The outflow spreads at the tropopause and the upper wind drags it downwind: every sheet sits further along the
+		-- wind and is thinner than the one before. A short overhang spills upwind.
 		for k = 1, 4 do
-			local size = between(rng, { 1500, 2300 })
-			local off = size * 0.18 * (0.6 + 0.4 * rng()) + (k - 1) * size * 0.15 * stretch
+			local size = between(rng, { 1500, 2300 }) * (1 - 0.05 * (k - 1))
+			local off = size * 0.1 * (0.6 + 0.4 * rng()) + (k - 1) * size * 0.16 * stretch
+			local side = (rng() - 0.5) * size * 0.22
 			local tau = 18 * (1 - 0.2 * (k - 1))
 			addPuff(cloud, {
-				sheet = true, tex = "cumulonimbus_anvil", lx = lax + cloud.windX * off, ly = topY + (k - 1) * 22 + rng() * 10, lz = laz + cloud.windZ * off,
-				r = size * EXTENT.cumulonimbus_anvil * 0.5, rotDeg = cloud.windDeg + between(rng, { -14, 14 }), dens = 0.92 - 0.12 * (k - 1),
+				sheet = true, tex = "cumulonimbus_anvil", lx = ax0 + cloud.windX * off - cloud.windZ * side, ly = topY + (k - 1) * 22 + rng() * 10,
+				lz = az0 + cloud.windZ * off + cloud.windX * side, r = size * EXTENT.cumulonimbus_anvil * 0.5,
+				rotDeg = cloud.windDeg + between(rng, { -14, 14 }), dens = 0.92 - 0.12 * (k - 1),
 				tauVis = tau, tauSun = tau, thick = 60, bodyOpacity = 0.92, mix = 0.1, role = "anvil",
 			})
 		end
-		-- Thin sheets of ice crystals stretched far downwind
+		local osz = between(rng, { 900, 1300 })
+		addPuff(cloud, {
+			sheet = true, tex = "cumulonimbus_anvil", lx = ax0 - cloud.windX * osz * 0.18, ly = topY - 14, lz = az0 - cloud.windZ * osz * 0.18,
+			r = osz * EXTENT.cumulonimbus_anvil * 0.5, rotDeg = cloud.windDeg + 180 + between(rng, { -25, 25 }), dens = 0.8,
+			tauVis = 16, tauSun = 16, thick = 50, bodyOpacity = 0.9, mix = 0.1, role = "anvil",
+		})
+		-- Thin ice cloud (cirrus spissatus) blown far downwind of the anvil
 		for k = 1, 2 do
 			local size = between(rng, { 1800, 2600 })
-			local off = size * (0.22 + 0.16 * k) * (0.6 + 0.4 * stretch)
+			local off = size * (0.26 + 0.18 * k) * (0.6 + 0.4 * stretch)
 			addPuff(cloud, {
-				sheet = true, tex = "cirrostratus_veil", lx = lax + cloud.windX * off, ly = topY + 60 + k * 25, lz = laz + cloud.windZ * off,
+				sheet = true, tex = "cirrostratus_veil", lx = ax0 + cloud.windX * off, ly = topY + 60 + k * 25, lz = az0 + cloud.windZ * off,
 				r = size * EXTENT.cirrostratus_veil * 0.5, rotDeg = cloud.windDeg + between(rng, { -18, 18 }), dens = 0.75 - 0.1 * k,
 				tauVis = 1.4, tauSun = 0.25, thick = 0, bodyOpacity = 0, scatterBoost = 5, mix = 0.1, role = "sheet",
 			})
 		end
-		-- Mammatus pouches hanging under the anvil
-		for _ = 1, 6 do
+		-- Where the tower reaches the tropopause it spreads sideways: a rim of flattened billows feeds the anvil
+		for q = 1, 8 do
+			local ang = TWO_PI * (q - 1) / 8 + rng() * 0.5
+			local rr = main.R * (1.05 + 0.35 * rng())
+			local rp = main.R * (0.3 + 0.12 * rng())
+			local nx, ny, nz = faceNormal(rng, cos(ang), 0.35, sin(ang), 0.3)
+			pushPuff("cumulus_puff", ax0 + cos(ang) * rr, topY - rp * 0.5, az0 + sin(ang) * rr, rp, (rng() * 2 - 1) * 20, 0.95, "body", nx, ny, nz, 0.3)
+		end
+		-- Overshooting top: the updraft punches through the tropopause and domes above the anvil
+		for q = 1, 3 do
+			local r = main.R * (0.5 - 0.1 * q) * (0.85 + 0.3 * rng())
 			local ang = rng() * TWO_PI
-			local rho = a * (1.1 + rng() * 1.4)
-			addPuff(cloud, {
-				sheet = false, tex = "cumulus_erode", lx = lax + cos(ang) * rho + cloud.windX * 260, ly = topY - 40 - rng() * 50, lz = laz + sin(ang) * rho + cloud.windZ * 260,
-				r = a * (0.18 + 0.1 * rng()), rotRange = 180, dens = 0.55, bodyOpacity = Config.Clouds.BodyOpacity, role = "wisp",
-			})
+			local ox = cos(ang) * main.R * 0.18 * (q - 1)
+			local oz = sin(ang) * main.R * 0.18 * (q - 1)
+			local nx, ny, nz = faceNormal(rng, ox, 0.6, oz, 0.5)
+			pushPuff("cumulus_puff", ax0 + ox, topY + 30 + q * r * 0.45, az0 + oz, r, (rng() * 2 - 1) * 15, 0.95, "body", nx, ny, nz, 0.35)
+		end
+		-- Mammatus: pouches of sinking air hanging under the anvil, downwind of the tower
+		for _ = 1, 9 do
+			local off = (0.08 + 0.55 * rng()) * 1700 * stretch
+			local side = (rng() - 0.5) * 1100
+			local r = 40 + 45 * rng()
+			local nx, ny, nz = faceNormal(rng, 0, -0.8, 0, 0.6)
+			pushPuff("cumulus_base", ax0 + cloud.windX * off - cloud.windZ * side, topY - 40 - rng() * 110, az0 + cloud.windZ * off + cloud.windX * side,
+				r, rng() * 120 - 60, 0.6, "wisp", nx, ny, nz, 0.3)
 		end
 	end
 end
 
 -- A patch of flat sheets (stratus, stratocumulus, altocumulus, cirrus, cirrostratus)
+--   * A patch has a dense core and thins toward its rim: sheets near the rim are smaller and fainter, so the outline is
+--     soft and irregular instead of a rectangle of overlapping squares.
+--   * rows: layers that overturn in bands (rolls in stratocumulus, billows in altocumulus) form parallel rows. The rows run
+--     along the wind for rolls and across it for billows (rows = "along" / "across").
+--   * fall: ice crystals in cirrus fall while the stronger wind aloft carries them, so a streak starts as a dense head and
+--     trails off downwind as a fainter, wider, curving tail that sinks a little the further it goes.
 local function genSheets(cloud, rng, spec)
 	local settings = Config.Clouds
 	local count = floor(between(rng, spec.patch) + 0.5)
 	-- Wind shear drags layer cloud into streaks: a patch spreads further along the wind than across it
 	local stretch = spec.stretch or 1
+	local reachA, reachC = spec.spread * stretch, spec.spread / stretch
+	local rows = spec.rows
+	local nRows = rows and max(2, floor(count / 2 + 0.5)) or 1
+	local wx, wz = cloud.windX, cloud.windZ
 	for i = 1, count do
 		local size = between(rng, spec.size)
 		local tex = spec.tex[floor(rng() * #spec.tex) + 1]
 		local ext = EXTENT[tex] or 0.9
-		local along = (rng() - 0.5) * spec.spread * 2 * stretch
-		local across = (rng() - 0.5) * spec.spread * 2 / stretch
+		local along, across
+		if i == 1 then
+			-- the core of the patch
+			along, across = (rng() - 0.5) * reachA * 0.3, (rng() - 0.5) * reachC * 0.3
+			size = size * 1.1
+		elseif rows then
+			-- parallel rows; "along" rows run with the wind, "across" rows (billows) run across it
+			local row = (i - 1) % nRows
+			local lane = (row - (nRows - 1) * 0.5) / nRows
+			local free = (rng() + rng() - 1) * 0.9
+			if rows == "across" then
+				along, across = lane * reachA * 1.6, free * reachC * 1.3
+			else
+				along, across = free * reachA, lane * reachC * 1.9
+			end
+		else
+			-- dense in the middle, sparse at the rim
+			along = (rng() + rng() + rng() - 1.5) * (2 / 3) * reachA * 2
+			across = (rng() + rng() + rng() - 1.5) * (2 / 3) * reachC * 2
+		end
+		local qa, qc = along / max(reachA, 1), across / max(reachC, 1)
+		local rim = clampf(sqrt(qa * qa + qc * qc), 0, 1.6)
+		-- smaller and fainter toward the rim
+		size = size * clampf(1.1 - 0.4 * rim, 0.6, 1.1)
+		local dens = spec.dens * (0.85 + 0.15 * rng()) * clampf(1.15 - 0.55 * rim * rim, 0.45, 1)
+		local rot = between(rng, { -spec.rotation, spec.rotation })
+		local ly = (rng() - 0.5) * spec.jitterY
+		if spec.fall then
+			-- head upwind, tail downwind: the wind turns with height and the crystals drift down through it
+			local t = clampf(qa * 0.5 + 0.5, 0, 1)
+			rot = rot * 0.6 + spec.fall * (t - 0.5)
+			ly = ly - 60 * t * stretch
+			size = size * (0.85 + 0.45 * t)
+			dens = dens * (1.1 - 0.5 * t)
+			-- the patch lies along the wind: the tail is a line, not a blob
+			across = across * (0.55 + 0.7 * t)
+		end
 		addPuff(cloud, {
-			sheet = true, tex = tex, lx = cloud.windX * along - cloud.windZ * across, ly = (rng() - 0.5) * spec.jitterY, lz = cloud.windZ * along + cloud.windX * across,
-			r = size * ext * 0.5, rotDeg = cloud.windDeg + between(rng, { -spec.rotation, spec.rotation }), dens = spec.dens * (0.85 + 0.15 * rng()),
+			sheet = true, tex = tex, lx = wx * along - wz * across, ly = ly, lz = wz * along + wx * across,
+			r = size * ext * 0.5, rotDeg = cloud.windDeg + rot, dens = dens,
 			tauVis = spec.tauVis, tauSun = spec.tauSun, thick = spec.thick, bodyOpacity = spec.opacity, scatterBoost = spec.boost or 1, mix = spec.mix or 0, role = "sheet",
 		})
 	end
@@ -3715,7 +3957,7 @@ local function finalizeCloud(cloud)
 				sheetTau[i] = p.tauSun
 			end
 		else
-			ad[i] = p.dens
+			ad[i] = p.dens * (p.shadow or 1)
 			solid = solid + 1
 		end
 	end
@@ -3785,6 +4027,7 @@ function Clouds.new(presetName)
 	self.clouds = {}
 	self.puffs = {}
 	self.placed = {}
+	self.fields = {}
 	self.ctx = {}
 	self.cursor = 0
 	self.shadowCloud = 1
@@ -3881,12 +4124,22 @@ function Clouds:createInstances(puff)
 		puff.rot = puff.rotDeg or 0
 	end
 	if not puff.sheet and not settings.PuffsFacingCamera then
-		-- Fixed orientation, spread evenly over the sphere (golden spiral) so some puffs of a cloud face you from any side
-		local i = puff.index or 1
-		local ny = clampf(1 - 2 * ((i * 0.618034) % 1), -0.9, 0.9)
-		local ring = sqrt(1 - ny * ny)
-		local ang = i * 2.399963
-		local nx, nz = ring * cos(ang), ring * sin(ang)
+		local nx, ny, nz = puff.nx, puff.ny, puff.nz
+		if nx then
+			-- The generator turned this puff to face outward from the surface it sits on, so the cards of a cloud together
+			-- wrap its shape instead of pointing at random. Kept off the vertical so the card keeps an upright orientation.
+			ny = clampf(ny, -0.9, 0.9)
+			local len = sqrt(nx * nx + ny * ny + nz * nz)
+			if len < 1e-4 then nx, ny, nz, len = 1, 0, 0, 1 end
+			nx, ny, nz = nx / len, ny / len, nz / len
+		else
+			-- Fixed orientation, spread evenly over the sphere (golden spiral) so some puffs of a cloud face you from any side
+			local i = puff.index or 1
+			ny = clampf(1 - 2 * ((i * 0.618034) % 1), -0.9, 0.9)
+			local ring = sqrt(1 - ny * ny)
+			local ang = i * 2.399963
+			nx, nz = ring * cos(ang), ring * sin(ang)
+		end
 		puff.nx, puff.ny, puff.nz = nx, ny, nz
 		puff.rotCF = CFrame.lookAt(Vector3.zero, Vector3.new(nx, ny, nz))
 	end
@@ -3924,6 +4177,46 @@ function Clouds:createInstances(puff)
 	return true
 end
 
+-- Where clouds like to form. Convection organises itself: updrafts line up into streets that run along the wind
+-- (horizontal convective rolls) and gather where air converges, with clear sky between. This is a smooth map built from
+-- waves with whole number frequencies, so it repeats seamlessly over the wrapped cloud lattice. Waves whose crests run
+-- along the wind make streets; a few broad waves make clusters and gaps.
+local FIELD_SEED = { convective = 101, stratus = 202, stratocumulus = 303, altostratus = 404, altocumulus = 505, cirrostratus = 606, cirrus = 707 }
+
+local function newField(group, span, windX, windZ)
+	local rng = newRng(Config.Clouds.Seed * 31 + (FIELD_SEED[group] or 1))
+	local waves, total = {}, 0
+	local function add(kx, kz, amp)
+		if kx == 0 and kz == 0 then
+			return
+		end
+		waves[#waves + 1] = { kx = kx, kz = kz, amp = amp, phase = rng() * TWO_PI }
+		total = total + amp
+	end
+	-- streets: the wave vector points across the wind, so the crests run along it
+	local crossX, crossZ = -windZ, windX
+	add(floor(crossX * 3 + 0.5), floor(crossZ * 3 + 0.5), 0.9)
+	add(floor(crossX * 5 + 0.5), floor(crossZ * 5 + 0.5), 1)
+	add(floor(crossX * 7 + 0.5), floor(crossZ * 7 + 0.5), 0.6)
+	-- clusters and gaps
+	add(1, 0, 0.5 + 0.4 * rng())
+	add(0, 1, 0.5 + 0.4 * rng())
+	add(1, 1, 0.4 + 0.4 * rng())
+	add(1, -1, 0.4 + 0.4 * rng())
+	add(2, 1, 0.3 + 0.3 * rng())
+	return { waves = waves, total = max(total, 1e-3), span = span }
+end
+
+-- 0 .. 1: how much the air at (x, z) favours cloud
+local function fieldAt(field, x, z)
+	local sum = 0
+	local k = TWO_PI / field.span
+	for _, w in ipairs(field.waves) do
+		sum = sum + w.amp * cos((w.kx * x + w.kz * z) * k + w.phase)
+	end
+	return clampf(0.5 + 0.5 * 1.7 * sum / field.total, 0, 1)
+end
+
 function Clouds:addCloud(kind, seed)
 	local settings = Config.Clouds
 	local rng = newRng(seed)
@@ -3952,8 +4245,17 @@ function Clouds:addCloud(kind, seed)
 		self.placed[group] = list
 	end
 	local spacing = cloud.convective and settings.Spacing.convective or settings.Spacing.layer
+	-- Pick a spot the air favours (streets along the wind, clusters and gaps) that is also clear of its neighbours. The
+	-- convective kinds share one map, so towering clouds grow inside the busy zones. If nothing qualifies, keep the best try.
+	local field = self.fields[group]
+	if not field then
+		field = newField(group, span, cloud.windX, cloud.windZ)
+		self.fields[group] = field
+	end
+	local organise = settings.Organise and settings.Organise[group] or 0.4
 	local homeX, homeZ = rng() * span, rng() * span
-	for _ = 1, 40 do
+	local bestScore = -1
+	for _ = 1, 60 do
 		local hx, hz = rng() * span, rng() * span
 		local ok = true
 		for _, other in ipairs(list) do
@@ -3965,9 +4267,12 @@ function Clouds:addCloud(kind, seed)
 				break
 			end
 		end
-		homeX, homeZ = hx, hz
-		if ok then
-			break
+		-- room first, then the best of what is left; a little chance keeps it from looking mechanical
+		local favour = smooth(0.2, 0.75, fieldAt(field, hx, hz))
+		local score = (ok and 2 or 0) + organise * favour + (1 - organise) * rng() + rng() * 0.3
+		if score > bestScore then
+			bestScore = score
+			homeX, homeZ = hx, hz
 		end
 	end
 	cloud.homeX, cloud.homeZ = homeX, homeZ
@@ -3990,6 +4295,7 @@ function Clouds:build(presetName)
 	self.span = 2 * (settings.FieldRadius + settings.WrapMargin)
 	self.half = self.span * 0.5
 	self.placed = {}
+	self.fields = {}
 	local order = { "humilis", "cumulus", "congestus", "cumulonimbus", "stratus", "stratocumulus", "altostratus", "altocumulus", "cirrostratus", "cirrus" }
 	local queue = {}
 	for _, kind in ipairs(order) do
@@ -4044,7 +4350,7 @@ function Clouds:setPreset(name)
 			end
 		end
 	end
-	self.clouds, self.puffs, self.placed = {}, {}, {}
+	self.clouds, self.puffs, self.placed, self.fields = {}, {}, {}, {}
 	self.cursor, self.shadowCloud = 0, 1
 	task.spawn(function()
 		local ok, err = pcall(function()
